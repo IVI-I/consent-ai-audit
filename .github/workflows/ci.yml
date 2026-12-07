@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package (zero-dependency core)
+        run: pip install -e .
+      - name: Run unit & HTTP integration tests
+        run: python -m unittest discover -s tests -p "test_audit.py" -v
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package with Playwright browser support
+        run: |
+          pip install -e ".[browser]"
+          playwright install chromium
+      - name: Run end-to-end Chromium audit test
+        run: python -m unittest discover -s tests -p "test_browser_e2e.py" -v

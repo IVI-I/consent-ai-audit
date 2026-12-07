@@ -1,8 +1,74 @@
-"""Summary risk flags and four-pillar scoring aligned with FW-TR-2026-01 (v1.0)."""
+"""Summary risk flags, CI gate evaluation, and four-pillar scoring aligned with FW-TR-2026-01 (v1.0)."""
 
 from __future__ import annotations
 
 from typing import Any
+
+# Maps CLI --fail-on rule names -> flag key in summary["flags"]
+FAIL_ON_RULES: dict[str, str] = {
+    "tier1": "tier1_cold_load",
+    "no-reject": "first_layer_reject_missing",
+    "sgtm-mismatch": "sgtm_subdomain_ip_mismatch",
+    "gclid-loss": "gclid_redirect_or_js_loss",
+    "mobile-block": "mobile_banner_backdrop_or_h1_occluded",
+    "missing-h1": "raw_html_h1_missing",
+    "split-wildcard": "robots_content_signal_multi_group_split",
+    "dup-wildcard": "robots_duplicate_wildcard_groups",
+    "post-reject": "post_reject_tier1_fired",
+}
+
+CORE_FIVE_RULES: tuple[str, ...] = (
+    "tier1",
+    "no-reject",
+    "sgtm-mismatch",
+    "gclid-loss",
+    "mobile-block",
+)
+
+
+def parse_fail_on_rules(raw: str | None) -> list[str]:
+    """Parse and validate comma-separated --fail-on rule names."""
+    if not raw or not raw.strip():
+        return []
+    tokens = [t.strip().lower() for t in raw.split(",") if t.strip()]
+    resolved: list[str] = []
+    for tok in tokens:
+        if tok == "all":
+            for core in CORE_FIVE_RULES:
+                if core not in resolved:
+                    resolved.append(core)
+        elif tok in FAIL_ON_RULES:
+            if tok not in resolved:
+                resolved.append(tok)
+        else:
+            valid = ", ".join(["all", *FAIL_ON_RULES.keys()])
+            raise ValueError(f"Unknown --fail-on rule {tok!r}. Valid rules: {valid}")
+    return resolved
+
+
+def evaluate_fail_on_gate(flags: dict[str, bool | None], rules: list[str]) -> dict[str, Any]:
+    """Evaluate requested --fail-on rules against computed summary flags."""
+    triggered: list[str] = []
+    passed: list[str] = []
+    skipped: list[str] = []
+
+    for rule in rules:
+        flag_key = FAIL_ON_RULES[rule]
+        val = flags.get(flag_key)
+        if val is True:
+            triggered.append(rule)
+        elif val is False:
+            passed.append(rule)
+        else:
+            skipped.append(rule)
+
+    return {
+        "requested": rules,
+        "triggered": triggered,
+        "passed": passed,
+        "skipped": skipped,
+        "failed": bool(triggered),
+    }
 
 
 def compute_js_content_gap_pct(raw_words: int, dom_words: int | None) -> float | None:
@@ -14,8 +80,8 @@ def compute_js_content_gap_pct(raw_words: int, dom_words: int | None) -> float |
     return round(((dom_words - raw_words) / dom_words) * 100.0, 1)
 
 
-def build_audit_summary(report: dict[str, Any]) -> dict[str, Any]:
-    """Assemble technical risk flags and optional four-pillar scores (0-100)."""
+def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None = None) -> dict[str, Any]:
+    """Assemble technical risk flags, optional CI gate evaluation, and four-pillar scores (0-100)."""
     browser = report.get("browser", {})
     has_browser = bool(browser.get("available"))
     http_gclid = report.get("gclid_http", {})
@@ -23,6 +89,7 @@ def build_audit_summary(report: dict[str, Any]) -> dict[str, Any]:
     raw_html = report.get("raw_html", {})
     robots = ai_files.get("robots_txt", {})
     bots = robots.get("bots", {})
+    post_reject = browser.get("post_reject") if has_browser else None
 
     gclid_http_ok = http_gclid.get("survived_http")
     gclid_js_ok = browser.get("gclid_present_after_js") if has_browser else None
@@ -45,6 +112,10 @@ def build_audit_summary(report: dict[str, Any]) -> dict[str, Any]:
         ),
         "raw_html_h1_missing": not bool(raw_html.get("h1_present")),
         "robots_content_signal_multi_group_split": bool(robots.get("content_signal_multi_group_split")),
+        "robots_duplicate_wildcard_groups": bool(robots.get("rfc9309_duplicate_wildcard_groups")),
+        "post_reject_tier1_fired": (
+            bool(post_reject.get("post_reject_tier1_fired")) if isinstance(post_reject, dict) else None
+        ),
     }
 
     p4 = 100.0
@@ -110,11 +181,14 @@ def build_audit_summary(report: dict[str, Any]) -> dict[str, Any]:
     ]
     core_5_triggered = sum(1 for v in core_5 if v is True)
 
+    gate = evaluate_fail_on_gate(flags, fail_on_rules or [])
+
     return {
         "js_main_content_gap_pct": js_gap_pct,
         "core_5_risk_count": core_5_triggered if has_browser else None,
         "flags": flags,
         "scores": scores,
+        "gate": gate,
         "disclaimer": (
             "Technical observation only, not legal advice. Pre-consent cookies/beacons, DNS IP-prefix "
             "mismatches, and robots.txt rules describe observable technical signals."

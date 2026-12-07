@@ -4,9 +4,58 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Methodology DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24899638.svg)](https://doi.org/10.5281/zenodo.24899638)
 
-Single-URL CLI auditor for **pre-consent tracking**, **Google Consent Mode v2 (`gcs`/`gcd`)**, **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
+Single-URL CLI auditor and CI regression gate for **pre-consent tracking**, **Google Consent Mode v2 (`gcs`/`gcd`)**, **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, duplicate `User-agent: *` blocks, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
 
 Built as the open-source single-URL companion to Technical Report **FW-TR-2026-01** (*Tracking, Consent, Mobile UX, and AI Crawlers on 972 Google Ads Advertiser Websites in Germany*, [doi:10.5281/zenodo.24899638](https://doi.org/10.5281/zenodo.24899638), replication repo [`IVI-I/de-tracking-ai-2026`](https://github.com/IVI-I/de-tracking-ai-2026)).
+
+---
+
+## Sample Output
+
+```text
+==============================================================================
+consent-ai-audit v0.2.0  |  https://example.com/
+Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
+==============================================================================
+
+[1] COLD-LOAD CONSENT & TRACKING
+  Exclusive Cold-Load Tier : tier2_denied_ping_only
+  Tier 1 Pre-Consent       : NO
+  Tracking Cookies         : none
+  Tier 1 Beacons           : 0 (none)
+  Tier 2 Denied Pings      : 1
+  Tier 3 Tag Loaders       : Google Tag Manager / gtag
+  Consent Mode v2          : gcs=G100 | gcd=13p3p3p2p5 (default_denied)
+  CMP Detected             : YES (usercentrics)
+  Layer-1 Reject Missing   : NO
+  Server-Side Tagging      : same_origin_proxy_or_gtg
+
+[2] GCLID CLICK-ID SURVIVAL
+  HTTP Redirect Survival   : PRESERVED
+  Client-Side JS Survival  : PRESERVED
+
+[3] MOBILE VIEWPORT (390x844 px)
+  Mobile Banner Visible    : YES
+  Raw Banner Coverage      : 38.4%
+  Fullscreen Backdrop      : NO
+  H1 Occluded              : NO
+  Combined Mobile Flag     : NO
+
+[4] AI CRAWLERS, ROBOTS.TXT & RAW HTML
+  robots.txt Readable      : YES (HTTP 200)
+  Core AI Bots             : GPTBot=allowed | ClaudeBot=allowed | OAI-SearchBot=allowed
+  Cloudflare Content-Signal: NO (duplicate UA:* groups: NO, count=1)
+  IETF Content-Usage       : robots.txt=YES | HTTP header=search=y, train-ai=y
+  /llms.txt                : NO (origin=none, bytes=0, soft404=NO)
+  Raw HTML <h1>            : YES (Example Headline)
+  Raw HTML Schema JSON-LD  : YES (Organization, WebPage, WebSite)
+
+[5] SUMMARY SCORES (FW-TR-2026-01, 0-100)
+  Tracking: 100.0 | Consent: 100.0 | Mobile: 61.6 | AI/HTML: 100.0
+  Core 5 Risk Flags        : 0 / 5 triggered
+  CI Gate (--fail-on)      : PASSED
+==============================================================================
+```
 
 ---
 
@@ -23,7 +72,7 @@ Built as the open-source single-URL companion to Technical Report **FW-TR-2026-0
 5. **Mobile Viewport Geometry (`390×844`):** Measures raw banner viewport coverage %, interaction-blocking fullscreen backdrops, and above-the-fold `<h1>` occlusion.
 6. **AI Crawlers, `robots.txt`, `/llms.txt` & Raw-HTML Parity:**
    - RFC 9309 `robots.txt` check for `GPTBot`, `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `Google-Extended`, `Applebot-Extended`, `CCBot`, and `Bytespider`.
-   - Detects **Cloudflare `Content-Signal`** and flags duplicate `User-Agent: *` group splits under RFC 9309.
+   - Detects **Cloudflare `Content-Signal`** and flags duplicate `User-agent: *` group splits (which break non-RFC-9309 first-group-wins parsers such as Python 3.12's `urllib.robotparser`).
    - Detects **IETF `aipref` `Content-Usage`** in `robots.txt` and HTTP headers, plus EU TDM signals (`TDM-Reservation`, `/.well-known/tdmrep.json`).
    - Checks `/llms.txt` (filtering out HTML soft-404s and identifying Shopify Agent Instructions default templates).
    - Compares raw server HTML (`<h1>`, Schema.org JSON-LD, visible word count) against the rendered DOM.
@@ -58,18 +107,71 @@ consent-ai-audit https://example.com
 # Also click a detected layer-1 reject button and check post-reject signals
 consent-ai-audit https://example.com --interactive
 
+# Fail CI (exit code 1) if pre-consent Tier 1, GCLID loss, sGTM mismatch, or split wildcards appear
+consent-ai-audit https://example.com --fail-on tier1,gclid-loss,sgtm-mismatch,dup-wildcard
+
 # Fast zero-dependency HTTP/DNS/GCLID/robots.txt/llms.txt/raw-HTML audit
 consent-ai-audit https://example.com --no-browser
 
-# Machine-readable JSON output (e.g. for CI pipelines)
+# Machine-readable JSON or ticket-ready Markdown
 consent-ai-audit https://example.com --json -o audit.json
-
-# Markdown summary table (ready for GitHub issues or audit tickets)
 consent-ai-audit https://example.com --markdown
 
 # Reuse an existing local Chrome or Edge installation instead of bundled Chromium
 consent-ai-audit https://example.com --browser-channel chrome
 ```
+
+---
+
+## CI/CD Regression Gate (`--fail-on`)
+
+Drop `consent-ai-audit` into a post-deploy GitHub Actions workflow to catch accidental pre-consent tracking leaks, broken `?gclid=` redirects, or CDN-prepended duplicate `User-agent: *` blocks before they silently burn ad spend:
+
+```yaml
+name: Post-Deploy Consent & Tracking Gate
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 7 * * 1" # Weekly Monday check
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install "git+https://github.com/IVI-I/consent-ai-audit.git#egg=consent-ai-audit[browser]"
+          playwright install chromium
+      - name: Run consent & tracking gate
+        run: |
+          consent-ai-audit https://your-site.example \
+            --fail-on tier1,gclid-loss,sgtm-mismatch,dup-wildcard \
+            --markdown
+```
+
+### Supported `--fail-on` Rules
+
+| Rule | Fails When | Works with `--no-browser` |
+|---|---|---|
+| `tier1` | Pre-consent tracking cookies or unguarded beacons fire on cold load | No (skipped) |
+| `no-reject` | Detected CMP lacks an explicit layer-1 reject / essential-only button | No (skipped) |
+| `sgtm-mismatch` | Server-side GTM subdomain fails WebKit IPv4 `/16` & IPv6 `/64` prefix check | No (skipped) |
+| `gclid-loss` | Synthetic `?gclid=` parameter is stripped by HTTP redirect or client JS | Yes (HTTP hops) |
+| `mobile-block` | `390×844` mobile banner triggers fullscreen backdrop or `<h1>` occlusion | No (skipped) |
+| `missing-h1` | Initial raw server HTML contains no `<h1>` element | Yes |
+| `split-wildcard` | `robots.txt` has Cloudflare `Content-Signal` plus duplicate `User-agent: *` groups | Yes |
+| `dup-wildcard` | `robots.txt` contains more than one `User-agent: *` group | Yes |
+| `post-reject` | `--interactive` clicked reject and Tier 1 signals fired afterwards | No (requires `--interactive`) |
+| `all` | Shorthand for `tier1,no-reject,sgtm-mismatch,gclid-loss,mobile-block` | Partial |
+
+### Exit Codes
+
+- `0`: Audit completed and all requested `--fail-on` gates passed (or none were specified).
+- `1`: One or more `--fail-on` gates triggered.
+- `2`: Invalid CLI arguments, unknown `--fail-on` rule, or invalid URL.
 
 ---
 

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from consent_ai_audit.browser_audit import _analyze_requests_and_cookies
-from consent_ai_audit.cli import audit_url
+from consent_ai_audit.cli import audit_url, main as cli_main
 from consent_ai_audit.http_checks import (
     check_gclid_redirect_chain,
     compare_webkit_ip_prefixes,
@@ -18,7 +18,11 @@ from consent_ai_audit.http_checks import (
     parse_robots_txt,
 )
 from consent_ai_audit.reporters import format_json, format_markdown, format_terminal
-from consent_ai_audit.scoring import compute_js_content_gap_pct
+from consent_ai_audit.scoring import (
+    compute_js_content_gap_pct,
+    evaluate_fail_on_gate,
+    parse_fail_on_rules,
+)
 from consent_ai_audit.signatures import (
     classify_cold_load_tier,
     decode_gcd,
@@ -253,6 +257,32 @@ class LocalHttpIntegrationTests(unittest.TestCase):
         self.assertIn("| Check | Result |", format_markdown(report))
         parsed_json = json.loads(format_json(report))
         self.assertEqual(parsed_json["meta"]["tool"], "consent-ai-audit")
+
+    def test_ci_fail_on_gate_exit_codes(self) -> None:
+        self.assertEqual(
+            parse_fail_on_rules("all,dup-wildcard"),
+            ["tier1", "no-reject", "sgtm-mismatch", "gclid-loss", "mobile-block", "dup-wildcard"],
+        )
+        with self.assertRaises(ValueError):
+            parse_fail_on_rules("nonexistent-rule")
+
+        gate_eval = evaluate_fail_on_gate(
+            {"tier1_cold_load": None, "gclid_redirect_or_js_loss": True, "raw_html_h1_missing": False},
+            ["tier1", "gclid-loss", "missing-h1"],
+        )
+        self.assertTrue(gate_eval["failed"])
+        self.assertEqual(gate_eval["triggered"], ["gclid-loss"])
+        self.assertEqual(gate_eval["passed"], ["missing-h1"])
+        self.assertEqual(gate_eval["skipped"], ["tier1"])
+
+        rc_fail = cli_main([f"http://127.0.0.1:{self.port}/strip", "--no-browser", "--fail-on", "gclid-loss,dup-wildcard", "--json"])
+        self.assertEqual(rc_fail, 1)
+
+        rc_ok = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--fail-on", "missing-h1", "--markdown"])
+        self.assertEqual(rc_ok, 0)
+
+        rc_invalid = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--fail-on", "bogus"])
+        self.assertEqual(rc_invalid, 2)
 
 
 if __name__ == "__main__":

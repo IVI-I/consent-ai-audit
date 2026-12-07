@@ -14,7 +14,7 @@ try:
 except ImportError:
     HAS_PLAYWRIGHT = False
 
-from consent_ai_audit.cli import audit_url
+from consent_ai_audit.cli import audit_url, main as cli_main
 
 
 @unittest.skipUnless(HAS_PLAYWRIGHT, "Playwright not installed in this environment")
@@ -88,6 +88,9 @@ class BrowserE2ETests(unittest.TestCase):
         self.assertTrue(report["browser"]["mobile_390px"]["fullscreen_backdrop"])
         self.assertTrue(report["browser"]["mobile_390px"]["combined_mobile_flag"])
         self.assertTrue(report["browser"]["gclid_present_after_js"])
+
+        rc = cli_main([f"http://127.0.0.1:{self.port}/", "--fail-on", "tier1,no-reject,mobile-block", "--json"])
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

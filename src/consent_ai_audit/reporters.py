@@ -126,6 +126,14 @@ def format_terminal(report: dict[str, Any]) -> str:
     )
     if summary["core_5_risk_count"] is not None:
         lines.append(f"  Core 5 Risk Flags        : {summary['core_5_risk_count']} / 5 triggered")
+    gate = summary.get("gate", {})
+    if gate.get("requested"):
+        status_s = "FAILED" if gate["failed"] else "PASSED"
+        lines.append(f"  CI Gate (--fail-on)      : {status_s}")
+        if gate["triggered"]:
+            lines.append(f"    Triggered              : {', '.join(gate['triggered'])}")
+        if gate["skipped"]:
+            lines.append(f"    Skipped (n/a in mode)  : {', '.join(gate['skipped'])}")
     lines.append("\nNote: " + summary["disclaimer"])
     lines.append("=" * 78)
     return "\n".join(lines)
@@ -168,6 +176,17 @@ def format_markdown(report: dict[str, Any]) -> str:
             ("Raw vs. DOM JS Content Gap", f"`{summary.get('js_main_content_gap_pct')}%`"),
             *rows[1:],
         ]
+
+    gate = summary.get("gate", {})
+    if gate.get("requested"):
+        gate_val = (
+            f"FAILED (`{', '.join(gate['triggered'])}`)"
+            if gate["failed"]
+            else "PASSED"
+        )
+        if gate["skipped"]:
+            gate_val += f" · skipped: `{', '.join(gate['skipped'])}`"
+        rows.append(("CI Gate (`--fail-on`)", gate_val))
 
     lines = [
         f"## Consent & AI Audit: `{meta['target_url']}`",

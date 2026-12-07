@@ -18,7 +18,7 @@ from .http_checks import (
     inspect_raw_html,
 )
 from .reporters import format_json, format_markdown, format_terminal
-from .scoring import build_audit_summary
+from .scoring import FAIL_ON_RULES, build_audit_summary, parse_fail_on_rules
 
 
 def normalize_url(raw_url: str) -> str:
@@ -37,6 +37,7 @@ def audit_url(
     interactive: bool = False,
     timeout: float = 20.0,
     browser_channel: str | None = None,
+    fail_on: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run full single-URL audit and return structured report dictionary."""
     target = normalize_url(url)
@@ -83,11 +84,12 @@ def audit_url(
         "ai_and_robots": ai_and_robots,
         "browser": browser,
     }
-    report["summary"] = build_audit_summary(report)
+    report["summary"] = build_audit_summary(report, fail_on_rules=fail_on)
     return report
 
 
 def build_parser() -> argparse.ArgumentParser:
+    rule_list = ", ".join(["all", *FAIL_ON_RULES.keys()])
     parser = argparse.ArgumentParser(
         prog="consent-ai-audit",
         description=(
@@ -109,6 +111,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also click a detected layer-1 reject button and check for post-reject Tier 1 signals",
     )
     parser.add_argument(
+        "--fail-on",
+        default=None,
+        help=f"CI regression gate: exit with code 1 if any listed rule triggers ({rule_list})",
+    )
+    parser.add_argument(
         "--browser-channel",
         default=None,
         help="Optional Playwright browser channel (e.g. 'chrome' or 'msedge' to reuse a local browser install)",
@@ -124,12 +131,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        fail_on_rules = parse_fail_on_rules(args.fail_on)
         report = audit_url(
             args.url,
             use_browser=not args.no_browser,
             interactive=args.interactive,
             timeout=args.timeout,
             browser_channel=args.browser_channel,
+            fail_on=fail_on_rules,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -148,6 +157,14 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.output).write_text(rendered + "\n", encoding="utf-8")
     else:
         print(rendered)
+
+    gate = report["summary"].get("gate", {})
+    if gate.get("failed"):
+        print(
+            f"CI gate failed (--fail-on): {', '.join(gate['triggered'])}",
+            file=sys.stderr,
+        )
+        return 1
 
     return 0
 

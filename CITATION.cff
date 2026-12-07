@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use consent-ai-audit in research or reporting, please cite this tool and the companion technical report."
+type: software
+title: "consent-ai-audit: Single-URL Auditor for Pre-Consent Tracking, sGTM Exposure, Mobile UX, and AI Crawlers"
+version: "0.1.0"
+date-released: "2026-12-07"
+license: "MIT"
+repository-code: "https://github.com/IVI-I/consent-ai-audit"
+authors:
+  - family-names: "Huber"
+    given-names: "Matthias"
+    affiliation: "flipworks"
+    orcid: "https://orcid.org/0009-0006-9464-7842"
+    website: "https://flipworks.de"
+references:
+  - type: report
+    title: "Tracking, consent, mobile UX, and AI crawlers on 972 Google Ads advertiser websites in Germany"
+    authors:
+      - family-names: "Huber"
+        given-names: "Matthias"
+        affiliation: "flipworks"
+        orcid: "https://orcid.org/0009-0006-9464-7842"
+    institution:
+      name: "flipworks"
+    number: "FW-TR-2026-01"
+    year: 2026
+    doi: "10.5281/zenodo.24899638"

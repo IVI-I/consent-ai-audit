@@ -1,0 +1,34 @@
+name: Update Major Release Tag
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  update-major-tag:
+    if: startsWith(github.event.release.tag_name, 'v') && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout released tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+
+      - name: Move floating major tag (e.g. v0)
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          major_tag="${TAG_NAME%%.*}"
+          if [[ ! "$major_tag" =~ ^v[0-9]+$ ]]; then
+            echo "Skipping non-semver tag: $TAG_NAME"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa "$major_tag" -m "Floating major tag $major_tag -> $TAG_NAME"
+          git push origin "refs/tags/${major_tag}" --force

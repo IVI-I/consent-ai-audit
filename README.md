@@ -1,10 +1,11 @@
 # consent-ai-audit
 
 [![CI](https://github.com/IVI-I/consent-ai-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/IVI-I/consent-ai-audit/actions/workflows/ci.yml)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Consent%20%26%20AI%20Crawler%20Audit-blue?logo=github)](https://github.com/marketplace/actions/consent-ai-crawler-audit)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Methodology DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24899638.svg)](https://doi.org/10.5281/zenodo.24899638)
 
-Single-URL CLI auditor and CI regression gate for **pre-consent tracking**, **Google Consent Mode v2 (`gcs`/`gcd`)**, **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, duplicate `User-agent: *` blocks, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
+Single-URL CLI auditor, [GitHub Marketplace Action](https://github.com/marketplace/actions/consent-ai-crawler-audit), and CI regression gate for **pre-consent tracking**, **Google Consent Mode v2 (`gcs`/`gcd` + Basic DOM state)**, **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, duplicate `User-agent: *` blocks, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
 
 Built as the open-source single-URL companion to Technical Report **FW-TR-2026-01** (*Tracking, Consent, Mobile UX, and AI Crawlers on 972 Google Ads Advertiser Websites in Germany*, [doi:10.5281/zenodo.24899638](https://doi.org/10.5281/zenodo.24899638), replication repo [`IVI-I/de-tracking-ai-2026`](https://github.com/IVI-I/de-tracking-ai-2026)).
 
@@ -14,46 +15,52 @@ Built as the open-source single-URL companion to Technical Report **FW-TR-2026-0
 
 ```text
 ==============================================================================
-consent-ai-audit v0.3.0  |  https://example.com/
+consent-ai-audit v0.4.0  |  https://example.com/
 Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 ==============================================================================
 
 [1] COLD-LOAD CONSENT & TRACKING
   Exclusive Cold-Load Tier : tier2_denied_ping_only
-  Tier 1 Pre-Consent       : NO
+  Tier 1 Pre-Consent       : NO [OK]
   Tracking Cookies         : none
   Tier 1 Beacons           : 0 (none)
   Tier 2 Denied Pings      : 1
   Tier 3 Tag Loaders       : Google Tag Manager / gtag
-  Consent Mode v2          : gcs=G100 | gcd=13p3p3p2p5 (default_denied) [advanced + DOM]
+  Consent Mode v2          : gcs=G100 | gcd=13p3p3p2p5 (default_denied) [advanced + DOM] [OK]
   CMP Detected             : YES (usercentrics)
-  Layer-1 Reject Missing   : NO
-  Server-Side Tagging      : same_origin_proxy_or_gtg
+  Layer-1 Reject Missing   : NO [OK]
+  Server-Side Tagging      : same_origin_proxy_or_gtg [OK]
 
 [2] GCLID CLICK-ID SURVIVAL
-  HTTP Redirect Survival   : PRESERVED
-  Client-Side JS Survival  : PRESERVED
+  HTTP Redirect Survival   : PRESERVED [OK]
+  Client-Side JS Survival  : PRESERVED [OK]
 
 [3] MOBILE VIEWPORT (390x844 px)
   Mobile Banner Visible    : YES
   Raw Banner Coverage      : 38.4%
   Fullscreen Backdrop      : NO
   H1 Occluded              : NO
-  Combined Mobile Flag     : NO
+  Combined Mobile Flag     : NO [OK]
 
 [4] AI CRAWLERS, ROBOTS.TXT & RAW HTML
-  robots.txt Readable      : YES (HTTP 200)
+  robots.txt Readable      : YES (HTTP 200) [OK]
   Core AI Bots             : GPTBot=allowed | ClaudeBot=allowed | OAI-SearchBot=allowed
-  Cloudflare Content-Signal: NO (duplicate UA:* groups: NO, count=1)
+  Cloudflare Content-Signal: NO (duplicate UA:* groups: NO, count=1) [OK]
   IETF Content-Usage       : robots.txt=YES | HTTP header=search=y, train-ai=y
-  /llms.txt                : YES (origin=custom_or_other, ct=text/markdown, bytes=1420, spec_valid=YES, links=6, soft404=NO)
-  Raw HTML <h1>            : YES (Example Headline)
-  Raw HTML Schema JSON-LD  : YES (Organization, WebPage, WebSite)
+  /llms.txt                : YES (origin=custom_or_other, ct=text/markdown, bytes=1420, spec_valid=YES, links=6, soft404=NO) [OK]
+  Raw HTML <h1>            : YES (Example Headline) [OK]
+  Raw HTML Schema JSON-LD  : YES (Organization, WebPage, WebSite) [OK]
+  Indexing (Meta/X-Robots) : INDEXABLE [OK]
+  Canonical                : https://example.com/
+  robots.txt Sitemap       : YES (1) [OK]
 
 [5] SUMMARY SCORES (FW-TR-2026-01, 0-100)
   Tracking: 100.0 | Consent: 100.0 | Mobile: 61.6 | AI/HTML: 100.0
   Core 5 Risk Flags        : 0 / 5 triggered
-  CI Gate (--fail-on)      : PASSED
+  CI Gate (--fail-on)      : PASSED [OK]
+
+[6] TOP FINDINGS
+  [OK] Cold-Load: No Tier 1 pre-consent cookies or beacons detected; Consent Mode v2 defaults to denied.
 ==============================================================================
 ```
 
@@ -72,10 +79,10 @@ Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 5. **Mobile Viewport Geometry (`390×844`):** Measures raw banner viewport coverage %, interaction-blocking fullscreen backdrops, and above-the-fold `<h1>` occlusion.
 6. **AI Crawlers, `robots.txt`, `/llms.txt` & Raw-HTML Parity:**
    - RFC 9309 `robots.txt` check for 14 AI crawlers and agents (`GPTBot`, `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `Google-Extended`, `Applebot-Extended`, `CCBot`, `Bytespider`, `ChatGPT-User`, `Claude-SearchBot`, `Claude-User`, `Perplexity-User`, `Meta-ExternalAgent`, `Amazonbot`).
-   - Detects **Cloudflare `Content-Signal`** and flags duplicate `User-agent: *` group splits (which break non-RFC-9309 first-group-wins parsers such as Python 3.12's `urllib.robotparser`).
+   - Detects **Cloudflare `Content-Signal`** and flags duplicate `User-agent: *` group splits (where prepending `Allow: /` overrides an origin-wide `Disallow: /` even in RFC 9309-compliant crawlers under Section 2.2.2, and exposes deeper origin paths in first-group-wins parsers such as CPython's `urllib.robotparser` prior to `gh-138907` / `3.13.14`, `3.14.5`, `3.15.0`).
    - Detects **IETF `aipref` `Content-Usage`** in `robots.txt` and HTTP headers, plus EU TDM signals (`TDM-Reservation`, `/.well-known/tdmrep.json`).
    - Checks `/llms.txt` `Content-Type` (`text/markdown` vs. `text/plain`), filters HTML soft-404s and non-text JSON/XML responses, validates minimal `llmstxt.org` structure (`# H1` + Markdown links), and identifies Shopify Agent Instructions / SEO plugin outputs.
-   - Compares raw server HTML (`<h1>`, Schema.org JSON-LD, visible word count) against the rendered DOM.
+   - Compares raw server HTML (`<h1>`, Schema.org JSON-LD, `noindex` / `canonical`, visible word count) against the rendered DOM.
 
 ---
 
@@ -126,7 +133,7 @@ consent-ai-audit https://example.com --browser-channel chrome
 
 ## GitHub Action (`IVI-I/consent-ai-audit`)
 
-Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. In a single browser pass, it writes the Markdown summary table to `$GITHUB_STEP_SUMMARY`, saves JSON, Markdown, and optional HTML report files, and exposes `gate-passed`, `exit-code`, `json-report`, `markdown-report`, and `html-report` outputs:
+Available on the [GitHub Marketplace (`Consent & AI Crawler Audit`)](https://github.com/marketplace/actions/consent-ai-crawler-audit). Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. In a single browser pass, it writes the Markdown summary table to `$GITHUB_STEP_SUMMARY`, saves JSON, Markdown, and optional HTML report files, and exposes `gate-passed`, `exit-code`, `json-report`, `markdown-report`, and `html-report` outputs:
 
 ```yaml
 name: Post-Deploy Consent & Tracking Gate

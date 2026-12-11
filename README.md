@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Methodology DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24899638.svg)](https://doi.org/10.5281/zenodo.24899638)
 
-Single-URL CLI auditor, [GitHub Marketplace Action](https://github.com/marketplace/actions/consent-ai-crawler-audit), and CI regression gate for **pre-consent tracking**, **Google Consent Mode v2 (`gcs`/`gcd` + Basic DOM state)**, **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, duplicate `User-agent: *` blocks, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
+Fail-closed **pre-consent tracking & Google Consent Mode v2 CI gate** (CLI + [GitHub Marketplace Action](https://github.com/marketplace/actions/consent-ai-crawler-audit)) for single-URL web measurement audits. Catches pre-consent cookies/beacons, missing layer-1 reject buttons, and broken Consent Mode v2 (`gcs`/`gcd` + Basic DOM state) before they linger in production, alongside **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, duplicate `User-agent: *` blocks, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
 
 Built as the open-source single-URL companion to Technical Report **FW-TR-2026-01** (*Tracking, Consent, Mobile UX, and AI Crawlers on 972 Google Ads Advertiser Websites in Germany*, [doi:10.5281/zenodo.24899638](https://doi.org/10.5281/zenodo.24899638), replication repo [`IVI-I/de-tracking-ai-2026`](https://github.com/IVI-I/de-tracking-ai-2026)).
 
@@ -15,7 +15,7 @@ Built as the open-source single-URL companion to Technical Report **FW-TR-2026-0
 
 ```text
 ==============================================================================
-consent-ai-audit v0.4.0  |  https://example.com/
+consent-ai-audit v0.5.0  |  https://example.com/
 Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 ==============================================================================
 
@@ -114,8 +114,11 @@ consent-ai-audit https://example.com
 # Also click a detected layer-1 reject button and check post-reject signals
 consent-ai-audit https://example.com --interactive
 
-# Fail CI (exit code 1) if pre-consent Tier 1, GCLID loss, sGTM mismatch, or split wildcards appear
+# Fail CI (exit 1 if triggered, exit 3 if inconclusive/skipped)
 consent-ai-audit https://example.com --fail-on tier1,gclid-loss,sgtm-mismatch,dup-wildcard
+
+# Route both Chromium and HTTP checks through an EU egress proxy
+consent-ai-audit https://example.com --proxy http://user:pass@eu-proxy.example:8080 --fail-on core
 
 # Fast zero-dependency HTTP/DNS/GCLID/robots.txt/llms.txt/raw-HTML audit
 consent-ai-audit https://example.com --no-browser
@@ -133,7 +136,9 @@ consent-ai-audit https://example.com --browser-channel chrome
 
 ## GitHub Action (`IVI-I/consent-ai-audit`)
 
-Available on the [GitHub Marketplace (`Consent & AI Crawler Audit`)](https://github.com/marketplace/actions/consent-ai-crawler-audit). Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. In a single browser pass, it writes the Markdown summary table to `$GITHUB_STEP_SUMMARY`, saves JSON, Markdown, and optional HTML report files, and exposes `gate-passed`, `exit-code`, `json-report`, `markdown-report`, and `html-report` outputs:
+Available on the [GitHub Marketplace (`Consent & AI Crawler Audit`)](https://github.com/marketplace/actions/consent-ai-crawler-audit). Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. Use `@v0` to track non-breaking `0.x` updates automatically (or pin `@v0.5.0` / a full commit SHA for strict immutability).
+
+> **Report-only by default:** Without `fail-on`, the CLI and GitHub Action write the audit report and always exit `0`. Set `fail-on` to enable fail-closed CI gating.
 
 ```yaml
 name: Post-Deploy Consent & Tracking Gate
@@ -149,19 +154,26 @@ jobs:
     steps:
       - name: Run consent & AI crawler gate
         id: audit
-        uses: IVI-I/consent-ai-audit@v0.4.0
+        uses: IVI-I/consent-ai-audit@v0
         with:
           url: https://your-site.example
           mode: full # or 'http-only' for zero-dependency HTTP/DNS/robots/llms checks
           interactive: "false"
           fail-on: tier1,gclid-loss,sgtm-mismatch,dup-wildcard,noindex
+          # Optional: route through an EU egress proxy if your CMP geo-targets by IP
+          # proxy: ${{ secrets.EU_AUDIT_PROXY }}
           write-summary: "true"
 ```
 
 ### Action Inputs & Outputs
 
-- **Inputs:** `url` (required), `mode` (`full` | `http-only`, default `full`), `interactive` (`true` | `false`), `fail-on`, `timeout` (default `20`), `write-summary` (default `true`), `python-version` (default `3.12`), `json-path`, `markdown-path`, `html-path`.
-- **Outputs:** `json-report`, `markdown-report`, `html-report`, `gate-passed` (`true` | `false`), `exit-code` (`0` | `1` | `2`).
+- **Inputs:** `url` (required), `mode` (`full` | `http-only`, default `full`), `interactive` (`true` | `false`), `fail-on` (report-only if omitted), `allow-skipped` (`true` | `false`, default `false`), `proxy` (optional HTTP/HTTPS proxy URL for Playwright and `urllib`), `install-deps` (`true` | `false`, default `false`: runs `playwright install --with-deps chromium` for bare self-hosted Linux runners), `timeout` (default `20`), `write-summary` (default `true`), `python-version` (default `3.12`), `json-path`, `markdown-path`, `html-path`.
+- **Outputs:** `json-report`, `markdown-report`, `html-report`, `gate-passed` (`true` | `false`), `exit-code` (`0` | `1` | `2` | `3`).
+
+### EU Geo-Targeting, Proxies & Bot Challenges in CI
+
+- **Runner region & geo-targeted CMPs:** Standard GitHub-hosted runners typically egress from US data centers. Although `consent-ai-audit` sets `locale="de-DE"` and `Accept-Language`, IP-based CMP rules (Usercentrics, Cookiebot, OneTrust, consentmanager) may suppress banners or fire marketing tags immediately for non-EU IPs. To audit EU behavior accurately in CI, either pass an EU egress proxy via `proxy: ${{ secrets.EU_AUDIT_PROXY }}` (or `--proxy`; credentials are never printed to reports) or run the workflow on an EU self-hosted runner with `install-deps: "true"`.
+- **WAF / bot-challenge interstitials:** Datacenter IPs can trigger Cloudflare (`cf-mitigated: challenge`, `Just a moment...`), Akamai (`Access Denied`), AWS WAF (`x-amzn-waf-action`), DataDome, PerimeterX/HUMAN, or Imperva challenge pages. `consent-ai-audit` detects these interstitials automatically across HTTP and Chromium, avoids false `no CMP` / `missing-h1` alerts, and marks the run `INCONCLUSIVE` (**exit code `3`** and `gate-passed=false` when `fail-on` is set).
 
 ---
 
@@ -177,23 +189,25 @@ This repository ships an open-standard Agent Skill at [`skills/consent-ai-audit/
 
 | Rule | Fails When | Works with `--no-browser` |
 |---|---|---|
-| `tier1` | Pre-consent tracking cookies or unguarded beacons fire on cold load | No (skipped) |
-| `no-reject` | Detected CMP lacks an explicit layer-1 reject / essential-only button | No (skipped) |
-| `sgtm-mismatch` | Server-side GTM subdomain fails WebKit IPv4 `/16` & IPv6 `/64` prefix check | No (skipped) |
+| `tier1` | Pre-consent tracking cookies or unguarded beacons fire on cold load | No (Exit `2`) |
+| `no-reject` | Detected CMP lacks an explicit layer-1 reject / essential-only button | No (Exit `2`) |
+| `sgtm-mismatch` | Server-side GTM subdomain fails WebKit IPv4 `/16` & IPv6 `/64` prefix check | No (Exit `2`) |
 | `gclid-loss` | Synthetic `?gclid=` parameter is stripped by HTTP redirect or client JS | Yes (HTTP hops) |
-| `mobile-block` | `390×844` mobile banner triggers fullscreen backdrop or `<h1>` occlusion | No (skipped) |
+| `mobile-block` | `390×844` mobile banner triggers fullscreen backdrop or `<h1>` occlusion | No (Exit `2`) |
 | `missing-h1` | Initial raw server HTML contains no `<h1>` element | Yes |
 | `noindex` | Page sends a `noindex` directive via `<meta name="robots">` or `X-Robots-Tag` | Yes |
 | `split-wildcard` | `robots.txt` has Cloudflare `Content-Signal` plus duplicate `User-agent: *` groups | Yes |
 | `dup-wildcard` | `robots.txt` contains more than one `User-agent: *` group | Yes |
-| `post-reject` | `--interactive` clicked reject and Tier 1 signals fired afterwards | No (requires `--interactive`) |
-| `all` | Shorthand for `tier1,no-reject,sgtm-mismatch,gclid-loss,mobile-block` | Partial |
+| `post-reject` | `--interactive` clicked reject and Tier 1 signals fired afterwards | No (requires `--interactive`, else Exit `2`) |
+| `core` | Shorthand for the 5 core study flags (`tier1,no-reject,sgtm-mismatch,gclid-loss,mobile-block`) | No (Exit `2`) |
+| `all` | All rules applicable to the active mode (all 9 full-browser rules + `post-reject` if `--interactive`; all 5 HTTP rules with `--no-browser`) | Yes (5 HTTP rules) |
 
 ### Exit Codes
 
-- `0`: Audit completed and all requested `--fail-on` gates passed (or none were specified).
-- `1`: One or more `--fail-on` gates triggered.
-- `2`: Invalid CLI arguments, unknown `--fail-on` rule, or invalid URL.
+- `0`: Audit completed and all requested `--fail-on` gates passed (or `--fail-on` was omitted in report-only mode).
+- `1`: One or more `--fail-on` gates triggered (takes precedence over `3` if other rules were skipped).
+- `2`: Invalid configuration (unknown rule, incompatible `--no-browser` + browser-only rule/`core`/`--interactive`, `post-reject` without `--interactive`, invalid URL, or invalid `--proxy`).
+- `3`: **Inconclusive** (fail-closed): one or more requested `--fail-on` rules could not be evaluated due to a browser error/timeout, HTTP error, or WAF/bot-challenge interstitial. Pass `--allow-skipped` (`allow-skipped: "true"`) only if you explicitly want skipped rules to exit `0`.
 
 ---
 

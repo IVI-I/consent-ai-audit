@@ -35,7 +35,7 @@ pip install "git+https://github.com/IVI-I/consent-ai-audit.git"
      ```bash
      consent-ai-audit https://example.com --interactive --json-out audit.json
      ```
-   - **CI regression gate:** add `--fail-on` with any comma-separated combination of `tier1`, `no-reject`, `sgtm-mismatch`, `gclid-loss`, `mobile-block`, `missing-h1`, `noindex`, `split-wildcard`, `dup-wildcard`, `post-reject`, or `all`. Exit codes: `0` pass, `1` gate failed, `2` invalid arguments.
+   - **Fail-closed CI regression gate:** add `--fail-on` with any comma-separated combination of `tier1`, `no-reject`, `sgtm-mismatch`, `gclid-loss`, `mobile-block`, `missing-h1`, `noindex`, `split-wildcard`, `dup-wildcard`, `post-reject`, `core` (5 core browser/tracking rules), or `all` (all rules applicable to the active mode). Exit codes: `0` pass (or report-only without `--fail-on`), `1` gate failed, `2` invalid or incompatible configuration (e.g., `--no-browser` with browser-only rules), `3` inconclusive (skipped rule due to browser error, HTTP failure, or detected WAF/bot challenge unless `--allow-skipped` is set). Pass `--proxy http://host:port` to route both Playwright and HTTP checks through an EU egress proxy when geo-targeted CMPs behave differently outside the EU.
 
 2. **Parse and interpret the structured JSON report accurately:**
    - **Cold-load taxonomy (`browser.cold_load.cold_tier_exclusive`):**

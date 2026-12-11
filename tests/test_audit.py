@@ -17,11 +17,14 @@ from consent_ai_audit.cli import audit_url, main as cli_main
 from consent_ai_audit.http_checks import (
     check_gclid_redirect_chain,
     compare_webkit_ip_prefixes,
+    detect_bot_challenge,
     inspect_llms_txt,
     inspect_raw_html,
+    parse_proxy_for_playwright,
     parse_robots_txt,
+    sanitize_proxy_url,
 )
-from consent_ai_audit.reporters import format_json, format_markdown, format_terminal
+from consent_ai_audit.reporters import format_html, format_json, format_markdown, format_terminal
 from consent_ai_audit.scoring import (
     compute_js_content_gap_pct,
     evaluate_fail_on_gate,
@@ -380,6 +383,19 @@ class LocalHttpIntegrationTests(unittest.TestCase):
                 return
 
             def do_GET(self):
+                if self.path.startswith("/challenge"):
+                    body = (
+                        b"<!doctype html><html><head><title>Just a moment...</title></head>"
+                        b"<body><script>window._cf_chl_opt={};</script>"
+                        b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script>"
+                        b"</body></html>"
+                    )
+                    self.send_response(403)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("cf-mitigated", "challenge")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path.startswith("/server-error"):
                     self.send_response(500)
                     self.send_header("Content-Type", "text/plain")
@@ -447,20 +463,80 @@ class LocalHttpIntegrationTests(unittest.TestCase):
 
     def test_ci_fail_on_gate_exit_codes(self) -> None:
         self.assertEqual(
-            parse_fail_on_rules("all,dup-wildcard"),
+            parse_fail_on_rules("core,dup-wildcard"),
             ["tier1", "no-reject", "sgtm-mismatch", "gclid-loss", "mobile-block", "dup-wildcard"],
+        )
+        self.assertEqual(
+            parse_fail_on_rules("all"),
+            [
+                "tier1",
+                "no-reject",
+                "sgtm-mismatch",
+                "gclid-loss",
+                "mobile-block",
+                "missing-h1",
+                "noindex",
+                "split-wildcard",
+                "dup-wildcard",
+            ],
+        )
+        self.assertEqual(
+            parse_fail_on_rules("all", interactive=True),
+            [
+                "tier1",
+                "no-reject",
+                "sgtm-mismatch",
+                "gclid-loss",
+                "mobile-block",
+                "missing-h1",
+                "noindex",
+                "split-wildcard",
+                "dup-wildcard",
+                "post-reject",
+            ],
+        )
+        self.assertEqual(
+            parse_fail_on_rules("all", use_browser=False),
+            ["gclid-loss", "missing-h1", "noindex", "split-wildcard", "dup-wildcard"],
         )
         with self.assertRaises(ValueError):
             parse_fail_on_rules("nonexistent-rule")
+        with self.assertRaises(ValueError):
+            parse_fail_on_rules("tier1", use_browser=False)
+        with self.assertRaises(ValueError):
+            parse_fail_on_rules("core", use_browser=False)
+        with self.assertRaises(ValueError):
+            parse_fail_on_rules("post-reject", use_browser=True, interactive=False)
 
+        # Triggered rule takes precedence over skipped rule -> failed=True, inconclusive=False
         gate_eval = evaluate_fail_on_gate(
             {"tier1_cold_load": None, "gclid_redirect_or_js_loss": True, "raw_html_h1_missing": False},
             ["tier1", "gclid-loss", "missing-h1"],
         )
         self.assertTrue(gate_eval["failed"])
+        self.assertFalse(gate_eval["inconclusive"])
+        self.assertEqual(gate_eval["status"], "FAILED")
         self.assertEqual(gate_eval["triggered"], ["gclid-loss"])
         self.assertEqual(gate_eval["passed"], ["missing-h1"])
         self.assertEqual(gate_eval["skipped"], ["tier1"])
+
+        # Skipped-only rule fails closed -> inconclusive=True (exit 3) unless allow_skipped=True
+        gate_inc = evaluate_fail_on_gate(
+            {"tier1_cold_load": None, "raw_html_h1_missing": False},
+            ["tier1", "missing-h1"],
+        )
+        self.assertFalse(gate_inc["failed"])
+        self.assertTrue(gate_inc["inconclusive"])
+        self.assertEqual(gate_inc["status"], "INCONCLUSIVE")
+
+        gate_allowed = evaluate_fail_on_gate(
+            {"tier1_cold_load": None, "raw_html_h1_missing": False},
+            ["tier1", "missing-h1"],
+            allow_skipped=True,
+        )
+        self.assertFalse(gate_allowed["failed"])
+        self.assertFalse(gate_allowed["inconclusive"])
+        self.assertEqual(gate_allowed["status"], "PASSED")
 
         rc_fail = cli_main([f"http://127.0.0.1:{self.port}/strip", "--no-browser", "--fail-on", "gclid-loss,dup-wildcard", "--json"])
         self.assertEqual(rc_fail, 1)
@@ -471,7 +547,22 @@ class LocalHttpIntegrationTests(unittest.TestCase):
         rc_invalid = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--fail-on", "bogus"])
         self.assertEqual(rc_invalid, 2)
 
-    def test_http_error_skips_missing_h1_and_multi_output_cli(self) -> None:
+        rc_incompat_browser = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--fail-on", "tier1"])
+        self.assertEqual(rc_incompat_browser, 2)
+
+        rc_incompat_core = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--fail-on", "core"])
+        self.assertEqual(rc_incompat_core, 2)
+
+        rc_incompat_interactive = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--interactive"])
+        self.assertEqual(rc_incompat_interactive, 2)
+
+        rc_incompat_post_reject = cli_main([f"http://127.0.0.1:{self.port}/landing", "--fail-on", "post-reject"])
+        self.assertEqual(rc_incompat_post_reject, 2)
+
+        rc_bad_proxy = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--proxy", "ftp://bad:123"])
+        self.assertEqual(rc_bad_proxy, 2)
+
+    def test_http_error_and_bot_challenge_fail_closed_exit_3(self) -> None:
         err_report = audit_url(
             f"http://127.0.0.1:{self.port}/server-error",
             use_browser=False,
@@ -480,7 +571,52 @@ class LocalHttpIntegrationTests(unittest.TestCase):
         self.assertFalse(err_report["raw_html"]["available"])
         self.assertIsNone(err_report["summary"]["flags"]["raw_html_h1_missing"])
         self.assertFalse(err_report["summary"]["gate"]["failed"])
+        self.assertTrue(err_report["summary"]["gate"]["inconclusive"])
+        self.assertEqual(err_report["summary"]["gate"]["status"], "INCONCLUSIVE")
         self.assertEqual(err_report["summary"]["gate"]["skipped"], ["missing-h1"])
+        self.assertIsNone(err_report["summary"]["scores"]["pillar_4_ai_raw_html"])
+
+        rc_inc = cli_main([f"http://127.0.0.1:{self.port}/server-error", "--no-browser", "--fail-on", "missing-h1", "--json"])
+        self.assertEqual(rc_inc, 3)
+
+        rc_allow = cli_main([
+            f"http://127.0.0.1:{self.port}/server-error",
+            "--no-browser",
+            "--fail-on",
+            "missing-h1",
+            "--allow-skipped",
+            "--json",
+        ])
+        self.assertEqual(rc_allow, 0)
+
+        ch_report = audit_url(
+            f"http://127.0.0.1:{self.port}/challenge",
+            use_browser=False,
+            fail_on=["missing-h1", "gclid-loss"],
+        )
+        self.assertFalse(ch_report["raw_html"]["available"])
+        self.assertTrue(ch_report["raw_html"]["bot_challenge"]["detected"])
+        self.assertEqual(ch_report["raw_html"]["bot_challenge"]["vendor"], "Cloudflare")
+        self.assertEqual(ch_report["gclid_http"]["status"], "bot_challenge")
+        self.assertIsNone(ch_report["gclid_http"]["survived_http"])
+        self.assertTrue(ch_report["summary"]["bot_challenge_detected"])
+        self.assertTrue(ch_report["summary"]["gate"]["inconclusive"])
+        self.assertIn("INCONCLUSIVE", format_terminal(ch_report))
+        self.assertIn("Cloudflare", format_markdown(ch_report))
+        self.assertIn("INCONCLUSIVE", format_html(ch_report))
+
+        rc_ch = cli_main([f"http://127.0.0.1:{self.port}/challenge", "--no-browser", "--fail-on", "missing-h1", "--json"])
+        self.assertEqual(rc_ch, 3)
+
+        rc_ch_allow = cli_main([
+            f"http://127.0.0.1:{self.port}/challenge",
+            "--no-browser",
+            "--fail-on",
+            "missing-h1",
+            "--allow-skipped",
+            "--json",
+        ])
+        self.assertEqual(rc_ch_allow, 0)
 
         with tempfile.TemporaryDirectory() as tmp:
             json_path = Path(tmp) / "out" / "report.json"
@@ -521,6 +657,67 @@ class LocalHttpIntegrationTests(unittest.TestCase):
         self.assertEqual(noindex_html["canonical"], "https://example.de/")
         self.assertEqual(noindex_html["html_lang"], "de")
         self.assertEqual(noindex_html["title"], "Test")
+
+
+class BotChallengeAndProxyTests(unittest.TestCase):
+    def test_bot_challenge_detection_vendors_and_negatives(self) -> None:
+        cf_hdr = detect_bot_challenge(403, {"cf-mitigated": "challenge"})
+        self.assertTrue(cf_hdr["detected"])
+        self.assertEqual(cf_hdr["vendor"], "Cloudflare")
+
+        cf_200 = detect_bot_challenge(
+            200,
+            {},
+            title="Just a moment...",
+            body="<html><script>window._cf_chl_opt={};</script></html>",
+        )
+        self.assertTrue(cf_200["detected"])
+        self.assertEqual(cf_200["vendor"], "Cloudflare")
+
+        aws = detect_bot_challenge(202, {"x-amzn-waf-action": "challenge"})
+        self.assertTrue(aws["detected"])
+        self.assertEqual(aws["vendor"], "AWS WAF")
+
+        akamai = detect_bot_challenge(
+            403,
+            {"server": "AkamaiGHost"},
+            title="Access Denied",
+            body="<h1>Access Denied</h1><p>Reference #18.abcd.1234</p>",
+        )
+        self.assertTrue(akamai["detected"])
+        self.assertEqual(akamai["vendor"], "Akamai")
+
+        datadome = detect_bot_challenge(
+            403,
+            {"x-datadome": "protected"},
+            body="<iframe src='https://geo.captcha-delivery.com/captcha/'></iframe>",
+        )
+        self.assertTrue(datadome["detected"])
+        self.assertEqual(datadome["vendor"], "DataDome")
+
+        normal_200 = detect_bot_challenge(
+            200,
+            {"server": "cloudflare"},
+            title="Example Shop",
+            body="<html><body><h1>Welcome</h1><p>Normal page mentioning Cloudflare.</p></body></html>",
+        )
+        self.assertFalse(normal_200["detected"])
+
+        normal_404 = detect_bot_challenge(404, {}, title="Not Found", body="<h1>404 Not Found</h1>")
+        self.assertFalse(normal_404["detected"])
+
+    def test_proxy_parsing_and_credential_redaction(self) -> None:
+        cfg = parse_proxy_for_playwright("http://alice:s3cr%40t@eu-proxy.example:8080")
+        self.assertEqual(cfg, {"server": "http://eu-proxy.example:8080", "username": "alice", "password": "s3cr@t"})
+        self.assertEqual(
+            sanitize_proxy_url("http://alice:s3cr%40t@eu-proxy.example:8080"),
+            "http://eu-proxy.example:8080",
+        )
+        self.assertIsNone(sanitize_proxy_url(None))
+        with self.assertRaises(ValueError):
+            parse_proxy_for_playwright("socks5://proxy.example:1080")
+        with self.assertRaises(ValueError):
+            parse_proxy_for_playwright("not-a-proxy")
 
 
 if __name__ == "__main__":

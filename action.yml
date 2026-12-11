@@ -1,6 +1,6 @@
 name: "Consent & AI Crawler Audit"
 author: "Matthias Huber (flipworks)"
-description: "CI gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix, GCLID survival, mobile UX & AI crawlers."
+description: "Fail-closed CI gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix, GCLID, mobile UX & AI crawlers."
 
 branding:
   icon: "shield"
@@ -19,9 +19,21 @@ inputs:
     required: false
     default: "false"
   fail-on:
-    description: "Comma-separated CI gate rules (e.g. 'tier1,gclid-loss,sgtm-mismatch,dup-wildcard' or 'all')"
+    description: "Comma-separated CI gate rules (e.g. 'tier1,gclid-loss,sgtm-mismatch,dup-wildcard', 'core', or 'all'). Report-only (exit 0) if empty."
     required: false
     default: ""
+  allow-skipped:
+    description: "Allow skipped/inconclusive fail-on rules to pass with exit code 0 instead of failing closed with exit code 3 ('true' or 'false')"
+    required: false
+    default: "false"
+  proxy:
+    description: "Optional HTTP/HTTPS proxy URL for Playwright and HTTP checks (e.g. http://user:pass@eu-proxy.example:8080 for EU geo-targeting)"
+    required: false
+    default: ""
+  install-deps:
+    description: "Run 'playwright install --with-deps chromium' for bare self-hosted Linux runners ('true' or 'false')"
+    required: false
+    default: "false"
   timeout:
     description: "Per-check timeout in seconds"
     required: false
@@ -61,7 +73,7 @@ outputs:
     description: "'true' if the audit and all requested fail-on gates passed, otherwise 'false'"
     value: ${{ steps.audit.outputs.gate-passed }}
   exit-code:
-    description: "CLI exit code (0=passed, 1=gate failed, 2=invalid configuration)"
+    description: "CLI exit code (0=passed, 1=gate failed, 2=invalid configuration, 3=inconclusive/skipped)"
     value: ${{ steps.audit.outputs.exit-code }}
 
 runs:
@@ -77,13 +89,18 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_MODE: ${{ inputs.mode }}
+        INPUT_INSTALL_DEPS: ${{ inputs.install-deps }}
       run: |
         set -euo pipefail
         if [[ "$INPUT_MODE" == "http-only" ]]; then
           python -m pip install --quiet "$ACTION_PATH"
         elif [[ "$INPUT_MODE" == "full" ]]; then
           python -m pip install --quiet "${ACTION_PATH}[browser]"
-          python -m playwright install chromium
+          if [[ "$INPUT_INSTALL_DEPS" == "true" ]]; then
+            python -m playwright install --with-deps chromium
+          else
+            python -m playwright install chromium
+          fi
         else
           echo "::error::Invalid mode '$INPUT_MODE'. Expected 'full' or 'http-only'."
           exit 2
@@ -97,6 +114,8 @@ runs:
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_INTERACTIVE: ${{ inputs.interactive }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_ALLOW_SKIPPED: ${{ inputs.allow-skipped }}
+        INPUT_PROXY: ${{ inputs.proxy }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
         INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
         INPUT_JSON_PATH: ${{ inputs.json-path }}
@@ -119,6 +138,12 @@ runs:
         fi
         if [[ -n "$INPUT_FAIL_ON" ]]; then
           args+=("--fail-on" "$INPUT_FAIL_ON")
+        fi
+        if [[ "$INPUT_ALLOW_SKIPPED" == "true" ]]; then
+          args+=("--allow-skipped")
+        fi
+        if [[ -n "$INPUT_PROXY" ]]; then
+          args+=("--proxy" "$INPUT_PROXY")
         fi
         if [[ -n "$INPUT_TIMEOUT" ]]; then
           args+=("--timeout" "$INPUT_TIMEOUT")

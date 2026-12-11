@@ -77,6 +77,29 @@ def _consent_mode_badge(cm: dict[str, Any] | None, cold: dict[str, Any], color: 
     return _badge("INFO", color=color)
 
 
+def _active_bot_challenge(report: dict[str, Any]) -> dict[str, Any] | None:
+    browser = report.get("browser", {})
+    raw_html = report.get("raw_html", {})
+    for candidate in (
+        browser.get("bot_challenge"),
+        raw_html.get("bot_challenge"),
+        (browser.get("mobile_390px") or {}).get("bot_challenge"),
+    ):
+        if isinstance(candidate, dict) and candidate.get("detected"):
+            return candidate
+    return None
+
+
+def _gate_status(gate: dict[str, Any]) -> str:
+    if gate.get("status"):
+        return str(gate["status"])
+    if gate.get("failed"):
+        return "FAILED"
+    if gate.get("inconclusive"):
+        return "INCONCLUSIVE"
+    return "PASSED"
+
+
 def format_terminal(report: dict[str, Any], color: bool = False) -> str:
     lines: list[str] = []
     meta = report["meta"]
@@ -88,9 +111,10 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
     llms = ai["llms_txt"]
     raw_html = report["raw_html"]
 
+    proxy_suffix = "  |  Proxy: active" if meta.get("proxy_used") else ""
     lines.append("=" * 78)
     lines.append(f"consent-ai-audit v{meta['tool_version']}  |  {meta['target_url']}")
-    lines.append(f"Mode: {meta['mode']}  |  Final URL: {meta['final_url']}  |  HTTP {meta['http_status']}")
+    lines.append(f"Mode: {meta['mode']}  |  Final URL: {meta['final_url']}  |  HTTP {meta['http_status']}{proxy_suffix}")
     lines.append("=" * 78)
 
     lines.append("\n[1] COLD-LOAD CONSENT & TRACKING")
@@ -133,7 +157,19 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
                 f"(new cookies: {', '.join(pr['new_tracking_cookies']) or 'none'})"
             )
     else:
-        lines.append(f"  Browser audit skipped    : {browser.get('error', '--no-browser mode')}")
+        browser_ch = browser.get("bot_challenge") or {}
+        if browser_ch.get("detected"):
+            lines.append(
+                f"  Bot Challenge / WAF      : {browser_ch.get('vendor')} ({browser_ch.get('reason')}) "
+                f"{_badge('RISK', 'inconclusive', color=color)}"
+            )
+        elif meta.get("requested_mode") == "full-browser":
+            lines.append(
+                f"  Browser audit failed     : {browser.get('error', 'unknown error')} "
+                f"{_badge('RISK', 'inconclusive', color=color)}"
+            )
+        else:
+            lines.append(f"  Browser audit skipped    : {browser.get('error', '--no-browser mode')}")
         if raw_html.get("cmp_html_hints"):
             lines.append(f"  CMP Hints (raw HTML)     : {', '.join(raw_html['cmp_html_hints'])}")
 
@@ -207,14 +243,20 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
         f"  /llms.txt                : {_yn(llms.get('present'))} "
         f"(origin={llms.get('origin')}, ct={llms_ct}, bytes={llms.get('bytes')}{llms_extra}, soft404={_yn(llms.get('html_soft_404'))}{llms_non_text}) {llms_badge}"
     )
+    raw_ch = raw_html.get("bot_challenge") or {}
+    if raw_ch.get("detected"):
+        lines.append(
+            f"  Raw HTML Bot Challenge   : {raw_ch.get('vendor')} ({raw_ch.get('reason')}) "
+            f"{_badge('RISK', 'inconclusive', color=color)}"
+        )
     h1_badge = (
         _badge("OK", color=color)
         if raw_html.get("h1_present")
         else (_badge("RISK", color=color) if raw_html.get("available", True) else _badge("INFO", color=color))
     )
     lines.append(
-        f"  Raw HTML <h1>            : {_yn(raw_html.get('h1_present'))} "
-        f"({raw_html.get('h1_first') or 'missing'}) {h1_badge}"
+        f"  Raw HTML <h1>            : {_yn(raw_html.get('h1_present')) if raw_html.get('available', True) else 'n/a'} "
+        f"({raw_html.get('h1_first') or ('unavailable' if not raw_html.get('available', True) else 'missing')}) {h1_badge}"
     )
     schema_badge = _badge("OK", color=color) if raw_html.get("schema_jsonld_present") else _badge("INFO", "optional", color=color)
     lines.append(
@@ -242,19 +284,20 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
         f"  Tracking: {scores['pillar_1_tracking'] if scores['pillar_1_tracking'] is not None else 'n/a'} | "
         f"Consent: {scores['pillar_2_consent'] if scores['pillar_2_consent'] is not None else 'n/a'} | "
         f"Mobile: {scores['pillar_3_mobile'] if scores['pillar_3_mobile'] is not None else 'n/a'} | "
-        f"AI/HTML: {scores['pillar_4_ai_raw_html']}"
+        f"AI/HTML: {scores['pillar_4_ai_raw_html'] if scores['pillar_4_ai_raw_html'] is not None else 'n/a'}"
     )
     if summary["core_5_risk_count"] is not None:
         lines.append(f"  Core 5 Risk Flags        : {summary['core_5_risk_count']} / 5 triggered")
     gate = summary.get("gate", {})
     if gate.get("requested"):
-        status_s = "FAILED" if gate["failed"] else "PASSED"
-        gate_badge = _badge("RISK", color=color) if gate["failed"] else _badge("OK", color=color)
+        status_s = _gate_status(gate)
+        gate_badge = _badge("RISK", color=color) if status_s in ("FAILED", "INCONCLUSIVE") else _badge("OK", color=color)
         lines.append(f"  CI Gate (--fail-on)      : {status_s} {gate_badge}")
         if gate["triggered"]:
             lines.append(f"    Triggered              : {', '.join(gate['triggered'])}")
         if gate["skipped"]:
-            lines.append(f"    Skipped (n/a in mode)  : {', '.join(gate['skipped'])}")
+            skip_label = "Skipped (allowed)" if gate.get("allow_skipped") else "Skipped (inconclusive)"
+            lines.append(f"    {skip_label:22s} : {', '.join(gate['skipped'])}")
     findings = summary.get("findings") or []
     if findings:
         lines.append("\n[6] TOP FINDINGS")
@@ -323,15 +366,25 @@ def format_markdown(report: dict[str, Any]) -> str:
             *rows[1:],
         ]
 
+    active_ch = _active_bot_challenge(report)
+    if active_ch:
+        rows.insert(1, ("Bot Challenge / WAF", f"**DETECTED** (`{active_ch.get('vendor')}`: {active_ch.get('reason')})"))
+    elif meta.get("requested_mode") == "full-browser" and not browser.get("available"):
+        rows.insert(1, ("Browser Audit", f"**INCONCLUSIVE** ({browser.get('error', 'browser failed')})"))
+
     gate = summary.get("gate", {})
     if gate.get("requested"):
-        gate_val = (
-            f"FAILED (`{', '.join(gate['triggered'])}`)"
-            if gate["failed"]
-            else "PASSED"
-        )
-        if gate["skipped"]:
-            gate_val += f" · skipped: `{', '.join(gate['skipped'])}`"
+        status_s = _gate_status(gate)
+        if status_s == "FAILED":
+            gate_val = f"FAILED (`{', '.join(gate['triggered'])}`)"
+            if gate["skipped"]:
+                gate_val += f" · skipped: `{', '.join(gate['skipped'])}`"
+        elif status_s == "INCONCLUSIVE":
+            gate_val = f"INCONCLUSIVE (skipped: `{', '.join(gate['skipped'])}`)"
+        else:
+            gate_val = "PASSED"
+            if gate["skipped"]:
+                gate_val += f" · skipped (allowed): `{', '.join(gate['skipped'])}`"
         rows.append(("CI Gate (`--fail-on`)", gate_val))
 
     lines = [
@@ -412,8 +465,12 @@ def format_html(report: dict[str, Any]) -> str:
         ),
         (
             "Raw HTML Indexing & H1",
-            f"{'NOINDEX ' + _pill('RISK') if raw_html.get('noindex_detected') else 'INDEXABLE ' + _pill('OK')} · "
-            f"H1: {esc(_yn(raw_html.get('h1_present')))} · Schema JSON-LD: {esc(_yn(raw_html.get('schema_jsonld_present')))}",
+            (
+                f"{'NOINDEX ' + _pill('RISK') if raw_html.get('noindex_detected') else 'INDEXABLE ' + _pill('OK')} · "
+                f"H1: {esc(_yn(raw_html.get('h1_present')))} · Schema JSON-LD: {esc(_yn(raw_html.get('schema_jsonld_present')))}"
+            )
+            if raw_html.get("available", True)
+            else f"n/a (raw HTML unavailable) {_pill('INFO')}",
         ),
     ]
 
@@ -445,13 +502,50 @@ def format_html(report: dict[str, Any]) -> str:
             ),
             (
                 "Mobile Viewport (390x844)",
-                f"Coverage: {esc(str(mob.get('banner_coverage_pct')))}% · "
-                f"Backdrop: {esc(_yn(mob.get('fullscreen_backdrop')))} · "
-                f"H1 occluded: {esc(_yn(mob.get('h1_occluded')))} "
-                f"{_pill('RISK') if mob.get('combined_mobile_flag') else _pill('OK')}",
+                (
+                    f"n/a ({esc(str(mob.get('error')))}) {_pill('RISK', 'inconclusive')}"
+                    if mob.get("error")
+                    else (
+                        f"Coverage: {esc(str(mob.get('banner_coverage_pct')))}% · "
+                        f"Backdrop: {esc(_yn(mob.get('fullscreen_backdrop')))} · "
+                        f"H1 occluded: {esc(_yn(mob.get('h1_occluded')))} "
+                        f"{_pill('RISK') if mob.get('combined_mobile_flag') else _pill('OK')}"
+                    )
+                ),
             ),
             *rows[1:],
         ]
+
+    active_ch = _active_bot_challenge(report)
+    if active_ch:
+        rows.insert(
+            1,
+            (
+                "Bot Challenge / WAF",
+                f"<code>{esc(str(active_ch.get('vendor')))}</code> ({esc(str(active_ch.get('reason')))}) {_pill('RISK', 'inconclusive')}",
+            ),
+        )
+    elif meta.get("requested_mode") == "full-browser" and not browser.get("available"):
+        rows.insert(
+            1,
+            (
+                "Browser Audit",
+                f"{esc(str(browser.get('error', 'browser failed')))} {_pill('RISK', 'inconclusive')}",
+            ),
+        )
+
+    gate = summary.get("gate", {})
+    if gate.get("requested"):
+        status_s = _gate_status(gate)
+        gate_pill = _pill("RISK", status_s) if status_s in ("FAILED", "INCONCLUSIVE") else _pill("OK", status_s)
+        parts = []
+        if gate.get("triggered"):
+            parts.append(f"triggered: <code>{esc(', '.join(gate['triggered']))}</code>")
+        if gate.get("skipped"):
+            lbl = "skipped (allowed)" if gate.get("allow_skipped") else "skipped"
+            parts.append(f"{lbl}: <code>{esc(', '.join(gate['skipped']))}</code>")
+        detail = f" · {' · '.join(parts)}" if parts else ""
+        rows.append(("CI Gate (--fail-on)", f"{gate_pill}{detail}"))
 
     table_rows_html = "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows)
 

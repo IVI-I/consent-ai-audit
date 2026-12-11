@@ -12,7 +12,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlunparse
 
 from .signatures import AI_CRAWLER_TOKENS, CMP_SIGNATURES, registrable_domain
 
@@ -22,17 +22,181 @@ DEFAULT_UA = (
 )
 
 
+def parse_proxy_for_playwright(proxy_url: str) -> dict[str, str]:
+    """Validate an HTTP/HTTPS proxy URL and convert it to a Playwright proxy config dict."""
+    raw = proxy_url.strip()
+    parsed = urlparse(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(
+            "Invalid --proxy URL: expected http:// or https:// with hostname (e.g. http://proxy.example:8080)"
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid --proxy URL: invalid port number") from exc
+
+    host = parsed.hostname
+    host_fmt = f"[{host}]" if ":" in host else host
+    server = f"{scheme}://{host_fmt}:{port}" if port is not None else f"{scheme}://{host_fmt}"
+    cfg: dict[str, str] = {"server": server}
+    if parsed.username is not None:
+        cfg["username"] = unquote(parsed.username)
+    if parsed.password is not None:
+        cfg["password"] = unquote(parsed.password)
+    return cfg
+
+
+def sanitize_proxy_url(proxy_url: str | None) -> str | None:
+    """Strip credentials from a proxy URL for safe logging/metadata."""
+    if not proxy_url or not proxy_url.strip():
+        return None
+    return parse_proxy_for_playwright(proxy_url)["server"]
+
+
+_TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def detect_bot_challenge(
+    status: int | None,
+    headers: dict[str, str] | None = None,
+    title: str | None = None,
+    body: str | None = None,
+) -> dict[str, Any]:
+    """Detect Cloudflare, Akamai, AWS WAF, DataDome, PerimeterX, or Imperva challenge pages."""
+    hdrs = {k.lower(): str(v) for k, v in (headers or {}).items()}
+    body_raw = body or ""
+    body_sample = body_raw[:20000].lower()
+
+    title_str = (title or "").strip()
+    if not title_str and body_sample:
+        m = _TITLE_TAG_RE.search(body_raw[:20000])
+        if m:
+            title_str = re.sub(r"\s+", " ", m.group(1)).strip()
+    title_l = title_str.lower()
+
+    cf_mitigated = hdrs.get("cf-mitigated", "").strip()
+    if "challenge" in cf_mitigated.lower():
+        return {
+            "detected": True,
+            "vendor": "Cloudflare",
+            "reason": f"cf-mitigated: {cf_mitigated}",
+            "status": status,
+        }
+
+    aws_waf = hdrs.get("x-amzn-waf-action", "").strip()
+    if aws_waf.lower() in ("challenge", "captcha"):
+        return {
+            "detected": True,
+            "vendor": "AWS WAF",
+            "reason": f"x-amzn-waf-action: {aws_waf}",
+            "status": status,
+        }
+
+    if "x-datadome" in hdrs and status in (403, 429):
+        return {
+            "detected": True,
+            "vendor": "DataDome",
+            "reason": f"x-datadome challenge header (HTTP {status})",
+            "status": status,
+        }
+
+    cf_body_markers = (
+        "_cf_chl_opt",
+        "/cdn-cgi/challenge-platform/",
+        "challenges.cloudflare.com",
+        "cf-browser-verification",
+        "cf_chl_prog",
+    )
+    cf_title_markers = (
+        "just a moment",
+        "attention required! | cloudflare",
+        "nur einen moment",
+        "un instant",
+    )
+    if any(t in title_l for t in cf_title_markers) and any(m in body_sample for m in cf_body_markers):
+        return {
+            "detected": True,
+            "vendor": "Cloudflare",
+            "reason": f"Cloudflare challenge interstitial (HTTP {status})",
+            "status": status,
+        }
+
+    if status in (403, 429, 503):
+        if any(m in body_sample for m in (*cf_body_markers, "cf-error-details", "attention required! | cloudflare")):
+            return {
+                "detected": True,
+                "vendor": "Cloudflare",
+                "reason": f"Cloudflare WAF/challenge page (HTTP {status})",
+                "status": status,
+            }
+
+        server_l = hdrs.get("server", "").lower()
+        if ("access denied" in title_l or "access denied" in body_sample[:1200]) and (
+            "reference #" in body_sample
+            or "errors.edgesuite.net" in body_sample
+            or "akamaiedge" in body_sample
+            or "akamai" in server_l
+        ):
+            return {
+                "detected": True,
+                "vendor": "Akamai",
+                "reason": f"Akamai Access Denied / WAF block (HTTP {status})",
+                "status": status,
+            }
+
+        if any(m in body_sample for m in ("captcha-delivery.com", "datadome.co/captcha")):
+            return {
+                "detected": True,
+                "vendor": "DataDome",
+                "reason": f"DataDome challenge page (HTTP {status})",
+                "status": status,
+            }
+
+        if ("px-captcha" in body_sample) or (
+            any(m in body_sample for m in ("perimeterx", "_pxappid"))
+            and "access to this page has been denied" in body_sample
+        ):
+            return {
+                "detected": True,
+                "vendor": "PerimeterX/HUMAN",
+                "reason": f"PerimeterX/HUMAN challenge page (HTTP {status})",
+                "status": status,
+            }
+
+    if "_incapsula_resource" in body_sample and len(body_raw) < 12000:
+        return {
+            "detected": True,
+            "vendor": "Imperva/Incapsula",
+            "reason": f"Imperva challenge interstitial (HTTP {status})",
+            "status": status,
+        }
+
+    return {
+        "detected": False,
+        "vendor": None,
+        "reason": None,
+        "status": status,
+    }
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
-def _build_opener(follow_redirects: bool = True) -> urllib.request.OpenerDirector:
+def _build_opener(
+    follow_redirects: bool = True,
+    proxy: str | None = None,
+) -> urllib.request.OpenerDirector:
     ctx = ssl.create_default_context()
-    https_handler = urllib.request.HTTPSHandler(context=ctx)
-    if follow_redirects:
-        return urllib.request.build_opener(https_handler)
-    return urllib.request.build_opener(https_handler, _NoRedirectHandler())
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ctx)]
+    if proxy:
+        parse_proxy_for_playwright(proxy)
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    if not follow_redirects:
+        handlers.append(_NoRedirectHandler())
+    return urllib.request.build_opener(*handlers)
 
 
 def fetch_url(
@@ -40,9 +204,10 @@ def fetch_url(
     timeout: float = 15.0,
     follow_redirects: bool = True,
     user_agent: str = DEFAULT_UA,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     """Fetch a URL and return status, final_url, headers, body, and error."""
-    opener = _build_opener(follow_redirects=follow_redirects)
+    opener = _build_opener(follow_redirects=follow_redirects, proxy=proxy)
     req = urllib.request.Request(
         url,
         headers={
@@ -160,7 +325,12 @@ def compare_webkit_ip_prefixes(main_host: str, tracking_host: str) -> dict[str, 
     }
 
 
-def check_gclid_redirect_chain(url: str, timeout: float = 15.0, max_hops: int = 10) -> dict[str, Any]:
+def check_gclid_redirect_chain(
+    url: str,
+    timeout: float = 15.0,
+    max_hops: int = 10,
+    proxy: str | None = None,
+) -> dict[str, Any]:
     """Walk HTTP redirects with a synthetic ?gclid= parameter to detect stripping."""
     probe_val = "consent_ai_audit_probe_2026"
     parsed = urlparse(url)
@@ -173,7 +343,7 @@ def check_gclid_redirect_chain(url: str, timeout: float = 15.0, max_hops: int = 
     cross_domain_strip = False
 
     for _ in range(max_hops):
-        res = fetch_url(current, timeout=timeout, follow_redirects=False)
+        res = fetch_url(current, timeout=timeout, follow_redirects=False, proxy=proxy)
         status = res["status"]
         has_gclid = any(k.lower() == "gclid" for k, _ in parse_qsl(urlparse(current).query))
         hops.append({"url": current, "status": status, "has_gclid": has_gclid})
@@ -199,6 +369,18 @@ def check_gclid_redirect_chain(url: str, timeout: float = 15.0, max_hops: int = 
                 stripped_hop = {"from": current, "to": next_url, "status": status}
             current = next_url
             continue
+
+        challenge = detect_bot_challenge(status, res["headers"], body=res["body"])
+        if challenge["detected"]:
+            return {
+                "status": "bot_challenge",
+                "survived_http": None,
+                "stripped_by": None,
+                "hops": hops,
+                "final_url": current,
+                "bot_challenge": challenge,
+                "error": f"Bot challenge / WAF interstitial detected ({challenge['vendor']}: {challenge['reason']})",
+            }
 
         if status >= 400:
             return {
@@ -395,21 +577,31 @@ def inspect_llms_txt(
     }
 
 
-def check_robots_and_ai_files(base_url: str, homepage_headers: dict[str, str], timeout: float = 15.0) -> dict[str, Any]:
+def check_robots_and_ai_files(
+    base_url: str,
+    homepage_headers: dict[str, str],
+    timeout: float = 15.0,
+    proxy: str | None = None,
+) -> dict[str, Any]:
     """Fetch and analyze /robots.txt, /llms.txt, and /.well-known/tdmrep.json."""
     parsed = urlparse(base_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
 
-    rob_res = fetch_url(f"{origin}/robots.txt", timeout=timeout)
+    rob_res = fetch_url(f"{origin}/robots.txt", timeout=timeout, proxy=proxy)
     rob_ct = rob_res["headers"].get("content-type", "").lower()
     rob_is_html = "text/html" in rob_ct or rob_res["body"].lstrip()[:64].lower().startswith(("<!doctype html", "<html"))
-    if rob_res["ok"] and rob_res["status"] == 200 and not rob_is_html:
+    rob_challenge = detect_bot_challenge(rob_res["status"], rob_res["headers"], body=rob_res["body"])
+    if rob_res["ok"] and rob_res["status"] == 200 and not rob_is_html and not rob_challenge["detected"]:
         robots_data = {"status": 200, "readable": True, **parse_robots_txt(rob_res["body"])}
     else:
         robots_data = {
             "status": rob_res["status"],
             "readable": False,
-            "error": "HTML soft-404" if rob_is_html else rob_res["error"],
+            "error": (
+                f"Bot challenge ({rob_challenge['vendor']})"
+                if rob_challenge["detected"]
+                else ("HTML soft-404" if rob_is_html else rob_res["error"])
+            ),
             "wildcard_group_count": 0,
             "rfc9309_duplicate_wildcard_groups": False,
             "content_signal_present": False,
@@ -420,7 +612,7 @@ def check_robots_and_ai_files(base_url: str, homepage_headers: dict[str, str], t
             "bots": {bot: "unknown" for bot in AI_CRAWLER_TOKENS},
         }
 
-    llms_res = fetch_url(f"{origin}/llms.txt", timeout=timeout)
+    llms_res = fetch_url(f"{origin}/llms.txt", timeout=timeout, proxy=proxy)
     llms_data = inspect_llms_txt(
         body=llms_res["body"],
         content_type=llms_res["headers"].get("content-type"),
@@ -428,7 +620,7 @@ def check_robots_and_ai_files(base_url: str, homepage_headers: dict[str, str], t
         ok=llms_res["ok"],
     )
 
-    tdm_res = fetch_url(f"{origin}/.well-known/tdmrep.json", timeout=timeout)
+    tdm_res = fetch_url(f"{origin}/.well-known/tdmrep.json", timeout=timeout, proxy=proxy)
     tdm_json_ok = False
     if tdm_res["ok"] and tdm_res["status"] == 200:
         try:

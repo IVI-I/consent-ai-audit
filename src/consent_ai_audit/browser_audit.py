@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .http_checks import compare_webkit_ip_prefixes
+from .http_checks import compare_webkit_ip_prefixes, detect_bot_challenge, parse_proxy_for_playwright
 from .signatures import (
     CMP_SIGNATURES,
     DIRECT_BEACON_PATTERNS,
@@ -428,8 +428,10 @@ def run_browser_audit(
     browser_channel: str | None = None,
     raw_html_cmp_hints: list[str] | None = None,
     screenshots_dir: str | None = None,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     """Run headless Chromium Desktop (1440x900) and Mobile (390x844) audits."""
+    proxy_cfg = parse_proxy_for_playwright(proxy) if proxy else None
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -451,6 +453,7 @@ def run_browser_audit(
     desk_dom: dict[str, Any]
     mob_dom: dict[str, Any] | None = None
     mob_error: str | None = None
+    mob_challenge: dict[str, Any] | None = None
     screenshots: dict[str, str | None] = {"desktop": None, "mobile": None, "after_reject": None}
     shot_root: Path | None = None
     if screenshots_dir:
@@ -462,6 +465,8 @@ def run_browser_audit(
             launch_kwargs: dict[str, Any] = {"headless": True}
             if browser_channel:
                 launch_kwargs["channel"] = browser_channel
+            if proxy_cfg:
+                launch_kwargs["proxy"] = proxy_cfg
             browser = p.chromium.launch(**launch_kwargs)
             try:
                 desk_ctx = browser.new_context(
@@ -475,10 +480,11 @@ def run_browser_audit(
                     page.on("request", lambda req: requests_seen.append(req.url))
 
                     try:
-                        page.goto(probe_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                        desk_resp = page.goto(probe_url, wait_until="domcontentloaded", timeout=timeout_ms)
                     except Exception as exc:
                         return {
                             "available": False,
+                            "inconclusive": True,
                             "error": f"Desktop browser navigation failed: {exc}",
                         }
                     try:
@@ -486,6 +492,53 @@ def run_browser_audit(
                     except Exception:
                         pass
                     page.wait_for_timeout(2000)
+
+                    desk_status: int | None = None
+                    desk_headers: dict[str, str] = {}
+                    desk_title = ""
+                    desk_html = ""
+                    if desk_resp is not None:
+                        try:
+                            desk_status = desk_resp.status
+                        except Exception:
+                            desk_status = None
+                        try:
+                            desk_headers = dict(desk_resp.headers)
+                        except Exception:
+                            desk_headers = {}
+                    try:
+                        desk_title = page.title() or ""
+                    except Exception:
+                        desk_title = ""
+                    try:
+                        desk_html = (page.content() or "")[:20000]
+                    except Exception:
+                        desk_html = ""
+
+                    desk_challenge = detect_bot_challenge(
+                        desk_status,
+                        desk_headers,
+                        title=desk_title,
+                        body=desk_html,
+                    )
+                    if desk_challenge["detected"]:
+                        if shot_root is not None:
+                            try:
+                                desk_shot = shot_root / "desktop-1440.png"
+                                page.screenshot(path=str(desk_shot), full_page=False)
+                                screenshots["desktop"] = str(desk_shot)
+                            except Exception:
+                                pass
+                        return {
+                            "available": False,
+                            "inconclusive": True,
+                            "bot_challenge": desk_challenge,
+                            "error": (
+                                f"Bot challenge / WAF interstitial detected "
+                                f"({desk_challenge['vendor']}: {desk_challenge['reason']})"
+                            ),
+                            "screenshots": screenshots,
+                        }
 
                     desk_dom = page.evaluate(_DOM_INSPECT_JS)
                     if shot_root is not None:
@@ -568,13 +621,31 @@ def run_browser_audit(
                 )
                 try:
                     mob_page = mob_ctx.new_page()
-                    mob_page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    mob_resp = mob_page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
                     try:
                         mob_page.wait_for_load_state("networkidle", timeout=min(7000, timeout_ms))
                     except Exception:
                         pass
                     mob_page.wait_for_timeout(1500)
-                    mob_dom = mob_page.evaluate(_DOM_INSPECT_JS)
+
+                    mob_status = mob_resp.status if mob_resp is not None else None
+                    mob_headers = dict(mob_resp.headers) if mob_resp is not None else {}
+                    mob_title = ""
+                    mob_html = ""
+                    try:
+                        mob_title = mob_page.title() or ""
+                    except Exception:
+                        pass
+                    try:
+                        mob_html = (mob_page.content() or "")[:20000]
+                    except Exception:
+                        pass
+                    m_ch = detect_bot_challenge(mob_status, mob_headers, title=mob_title, body=mob_html)
+                    if m_ch["detected"]:
+                        mob_challenge = m_ch
+                        mob_error = f"Bot challenge / WAF interstitial detected ({m_ch['vendor']}: {m_ch['reason']})"
+                    else:
+                        mob_dom = mob_page.evaluate(_DOM_INSPECT_JS)
                     if shot_root is not None:
                         try:
                             mob_shot = shot_root / "mobile-390.png"
@@ -591,6 +662,7 @@ def run_browser_audit(
     except Exception as exc:
         return {
             "available": False,
+            "inconclusive": True,
             "error": f"Browser audit failed: {exc}",
         }
 
@@ -636,11 +708,14 @@ def run_browser_audit(
             "effective_block_pct": None,
             "h1_occluded": None,
             "combined_mobile_flag": None,
+            "bot_challenge": mob_challenge,
             "error": mob_error,
         }
 
     return {
         "available": True,
+        "inconclusive": False,
+        "bot_challenge": desk_challenge,
         "error": None,
         "landing_url": landing_url,
         "cold_load": cold_analysis,

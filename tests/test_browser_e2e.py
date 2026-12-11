@@ -37,6 +37,20 @@ class BrowserE2ETests(unittest.TestCase):
                     self.send_response(404)
                     self.end_headers()
                     return
+                if self.path.startswith("/challenge"):
+                    html = (
+                        b"<!doctype html><html><head><title>Just a moment...</title></head>"
+                        b"<body><h1>Verify you are human</h1>"
+                        b"<script>window._cf_chl_opt={};</script>"
+                        b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script>"
+                        b"</body></html>"
+                    )
+                    self.send_response(403)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("cf-mitigated", "challenge")
+                    self.end_headers()
+                    self.wfile.write(html)
+                    return
                 if self.path.startswith("/basic-cm"):
                     html = b"""<!doctype html>
 <html>
@@ -156,6 +170,33 @@ class BrowserE2ETests(unittest.TestCase):
             self.assertTrue(shots["desktop"] and Path(shots["desktop"]).is_file())
             self.assertTrue(shots["mobile"] and Path(shots["mobile"]).is_file())
             self.assertTrue(shots["after_reject"] and Path(shots["after_reject"]).is_file())
+
+    def test_browser_bot_challenge_returns_inconclusive_exit_3(self) -> None:
+        report = audit_url(
+            f"http://127.0.0.1:{self.port}/challenge",
+            use_browser=True,
+            timeout=15.0,
+            fail_on=["tier1", "missing-h1"],
+        )
+        self.assertFalse(report["browser"]["available"])
+        self.assertTrue(report["browser"]["inconclusive"])
+        self.assertTrue(report["browser"]["bot_challenge"]["detected"])
+        self.assertEqual(report["browser"]["bot_challenge"]["vendor"], "Cloudflare")
+        self.assertTrue(report["summary"]["bot_challenge_detected"])
+        self.assertTrue(report["summary"]["gate"]["inconclusive"])
+        self.assertEqual(report["summary"]["gate"]["status"], "INCONCLUSIVE")
+
+        rc_inc = cli_main([f"http://127.0.0.1:{self.port}/challenge", "--fail-on", "tier1,missing-h1", "--json"])
+        self.assertEqual(rc_inc, 3)
+
+        rc_allow = cli_main([
+            f"http://127.0.0.1:{self.port}/challenge",
+            "--fail-on",
+            "tier1,missing-h1",
+            "--allow-skipped",
+            "--json",
+        ])
+        self.assertEqual(rc_allow, 0)
 
 
 if __name__ == "__main__":

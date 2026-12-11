@@ -52,6 +52,19 @@ jobs:
               def log_message(self, fmt, *args):
                   return
               def do_GET(self):
+                  if self.path.startswith("/challenge"):
+                      body = (
+                          b"<!doctype html><html><head><title>Just a moment...</title></head>"
+                          b"<body><script>window._cf_chl_opt={};</script>"
+                          b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script>"
+                          b"</body></html>"
+                      )
+                      self.send_response(403)
+                      self.send_header("Content-Type", "text/html; charset=utf-8")
+                      self.send_header("cf-mitigated", "challenge")
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
                   if self.path.startswith("/strip"):
                       self.send_response(301)
                       self.send_header("Location", "/landing")
@@ -173,3 +186,67 @@ jobs:
           assert cm["implementation_mode"] == "basic", cm
           assert cm["dom_summary"] == "default_denied", cm
           '
+
+      - name: Run action (incompatible http-only + browser rule -> exit 2)
+        id: incompat_config
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:18765/landing
+          mode: http-only
+          fail-on: tier1
+          write-summary: "false"
+
+      - name: Verify exit 2 on incompatible config
+        shell: bash
+        env:
+          GATE_PASSED: ${{ steps.incompat_config.outputs.gate-passed }}
+          EXIT_CODE: ${{ steps.incompat_config.outputs.exit-code }}
+        run: |
+          test "$GATE_PASSED" = "false"
+          test "$EXIT_CODE" = "2"
+
+      - name: Run action (bot challenge -> fail-closed exit 3)
+        id: challenge_inc
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:18765/challenge
+          mode: full
+          fail-on: tier1,missing-h1
+          write-summary: "false"
+
+      - name: Verify fail-closed exit 3 on bot challenge
+        shell: bash
+        env:
+          GATE_PASSED: ${{ steps.challenge_inc.outputs.gate-passed }}
+          EXIT_CODE: ${{ steps.challenge_inc.outputs.exit-code }}
+          JSON_REPORT: ${{ steps.challenge_inc.outputs.json-report }}
+        run: |
+          test "$GATE_PASSED" = "false"
+          test "$EXIT_CODE" = "3"
+          python3 -c '
+          import json, os
+          data = json.load(open(os.environ["JSON_REPORT"]))
+          assert data["summary"]["bot_challenge_detected"] is True
+          assert data["summary"]["gate"]["status"] == "INCONCLUSIVE"
+          '
+
+      - name: Run action (bot challenge with allow-skipped -> exit 0)
+        id: challenge_allow
+        uses: ./
+        with:
+          url: http://127.0.0.1:18765/challenge
+          mode: http-only
+          fail-on: missing-h1
+          allow-skipped: "true"
+          write-summary: "false"
+
+      - name: Verify allow-skipped exits 0
+        shell: bash
+        env:
+          GATE_PASSED: ${{ steps.challenge_allow.outputs.gate-passed }}
+          EXIT_CODE: ${{ steps.challenge_allow.outputs.exit-code }}
+        run: |
+          test "$GATE_PASSED" = "true"
+          test "$EXIT_CODE" = "0"

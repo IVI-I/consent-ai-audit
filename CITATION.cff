@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use consent-ai-audit in research or reporting, please cite this tool and the companion technical report."
 type: software
 title: "consent-ai-audit: Single-URL Auditor for Pre-Consent Tracking, sGTM Exposure, Mobile UX, and AI Crawlers"
-version: "0.3.1"
+version: "0.4.0"
 date-released: "2026-12-11"
 license: "MIT"
 repository-code: "https://github.com/IVI-I/consent-ai-audit"

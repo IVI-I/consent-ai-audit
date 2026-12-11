@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -426,6 +427,7 @@ def run_browser_audit(
     interactive: bool = False,
     browser_channel: str | None = None,
     raw_html_cmp_hints: list[str] | None = None,
+    screenshots_dir: str | None = None,
 ) -> dict[str, Any]:
     """Run headless Chromium Desktop (1440x900) and Mobile (390x844) audits."""
     try:
@@ -449,6 +451,11 @@ def run_browser_audit(
     desk_dom: dict[str, Any]
     mob_dom: dict[str, Any] | None = None
     mob_error: str | None = None
+    screenshots: dict[str, str | None] = {"desktop": None, "mobile": None, "after_reject": None}
+    shot_root: Path | None = None
+    if screenshots_dir:
+        shot_root = Path(screenshots_dir)
+        shot_root.mkdir(parents=True, exist_ok=True)
 
     try:
         with sync_playwright() as p:
@@ -481,6 +488,13 @@ def run_browser_audit(
                     page.wait_for_timeout(2000)
 
                     desk_dom = page.evaluate(_DOM_INSPECT_JS)
+                    if shot_root is not None:
+                        try:
+                            desk_shot = shot_root / "desktop-1440.png"
+                            page.screenshot(path=str(desk_shot), full_page=False)
+                            screenshots["desktop"] = str(desk_shot)
+                        except Exception:
+                            pass
                     desk_cookies = desk_ctx.cookies()
                     landing_url = desk_dom.get("finalUrl") or page.url
                     landing_host = urlparse(landing_url).hostname or urlparse(url).hostname or ""
@@ -522,6 +536,13 @@ def run_browser_audit(
                                 break
                         if clicked_label:
                             page.wait_for_timeout(2000)
+                            if shot_root is not None:
+                                try:
+                                    rej_shot = shot_root / "desktop-after-reject.png"
+                                    page.screenshot(path=str(rej_shot), full_page=False)
+                                    screenshots["after_reject"] = str(rej_shot)
+                                except Exception:
+                                    pass
                             new_reqs = requests_seen[pre_req_count:]
                             after_cookies = desk_ctx.cookies()
                             new_tracking_cookies = sorted(
@@ -554,6 +575,13 @@ def run_browser_audit(
                         pass
                     mob_page.wait_for_timeout(1500)
                     mob_dom = mob_page.evaluate(_DOM_INSPECT_JS)
+                    if shot_root is not None:
+                        try:
+                            mob_shot = shot_root / "mobile-390.png"
+                            mob_page.screenshot(path=str(mob_shot), full_page=False)
+                            screenshots["mobile"] = str(mob_shot)
+                        except Exception:
+                            pass
                 except Exception as exc:
                     mob_error = f"Mobile navigation failed: {exc}"
                 finally:
@@ -640,4 +668,5 @@ def run_browser_audit(
             "jsonld_script_count": desk_dom["domJsonLdCount"],
         },
         "mobile_390px": mobile_390px,
+        "screenshots": screenshots,
     }

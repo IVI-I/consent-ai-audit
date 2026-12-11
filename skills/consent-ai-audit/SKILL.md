@@ -27,15 +27,15 @@ pip install "git+https://github.com/IVI-I/consent-ai-audit.git"
      ```bash
      consent-ai-audit https://example.com --no-browser --json
      ```
-   - **Full cold-load & mobile UX audit (recommended for tracking/consent):** runs headless Chromium Desktop (`1440x900`) and Mobile (`390x844`) with zero user interaction:
+   - **Full cold-load & mobile UX audit (recommended for tracking/consent):** runs headless Chromium Desktop (`1440x900`) and Mobile (`390x844`) with zero user interaction, optionally saving screenshots and a portable single-file HTML report:
      ```bash
-     consent-ai-audit https://example.com --json-out audit.json --markdown-out audit.md
+     consent-ai-audit https://example.com --screenshots ./shots --html-out audit.html --json-out audit.json --markdown-out audit.md
      ```
    - **Interactive reject test:** also clicks a detected layer-1 reject/essential-only button and checks whether Tier 1 cookies or beacons fire afterward:
      ```bash
      consent-ai-audit https://example.com --interactive --json-out audit.json
      ```
-   - **CI regression gate:** add `--fail-on` with any comma-separated combination of `tier1`, `no-reject`, `sgtm-mismatch`, `gclid-loss`, `mobile-block`, `missing-h1`, `split-wildcard`, `dup-wildcard`, `post-reject`, or `all`. Exit codes: `0` pass, `1` gate failed, `2` invalid arguments.
+   - **CI regression gate:** add `--fail-on` with any comma-separated combination of `tier1`, `no-reject`, `sgtm-mismatch`, `gclid-loss`, `mobile-block`, `missing-h1`, `noindex`, `split-wildcard`, `dup-wildcard`, `post-reject`, or `all`. Exit codes: `0` pass, `1` gate failed, `2` invalid arguments.
 
 2. **Parse and interpret the structured JSON report accurately:**
    - **Cold-load taxonomy (`browser.cold_load.cold_tier_exclusive`):**

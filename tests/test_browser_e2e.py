@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import http.server
 import socketserver
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 try:
     import playwright  # noqa: F401
@@ -127,27 +129,33 @@ class BrowserE2ETests(unittest.TestCase):
         self.assertEqual(rc, 1)
 
     def test_basic_consent_mode_first_party_cmp_and_interactive_link_reject(self) -> None:
-        report = audit_url(
-            f"http://127.0.0.1:{self.port}/basic-cm",
-            use_browser=True,
-            interactive=True,
-            timeout=15.0,
-        )
-        self.assertTrue(report["browser"]["available"])
-        cold = report["browser"]["cold_load"]
-        self.assertEqual(cold["cold_tier_exclusive"], "none")
-        cm = cold["consent_mode_v2"]
-        assert cm is not None
-        self.assertEqual(cm["implementation_mode"], "basic")
-        self.assertEqual(cm["dom_summary"], "default_denied")
-        self.assertTrue(cold["privacy_apis"]["tcfapi"])
-        self.assertIn("consentmanager", report["browser"]["cmp"]["vendors"])
-        self.assertIn("consentmanager", report["browser"]["cmp"]["sources"]["js_globals"])
-        self.assertFalse(report["browser"]["cmp"]["first_layer_reject_missing"])
-        pr = report["browser"]["post_reject"]
-        assert pr is not None
-        self.assertEqual(pr["clicked_button"], "Alle ablehnen")
-        self.assertFalse(pr["post_reject_tier1_fired"])
+        with tempfile.TemporaryDirectory() as tmp:
+            report = audit_url(
+                f"http://127.0.0.1:{self.port}/basic-cm",
+                use_browser=True,
+                interactive=True,
+                timeout=15.0,
+                screenshots_dir=tmp,
+            )
+            self.assertTrue(report["browser"]["available"])
+            cold = report["browser"]["cold_load"]
+            self.assertEqual(cold["cold_tier_exclusive"], "none")
+            cm = cold["consent_mode_v2"]
+            assert cm is not None
+            self.assertEqual(cm["implementation_mode"], "basic")
+            self.assertEqual(cm["dom_summary"], "default_denied")
+            self.assertTrue(cold["privacy_apis"]["tcfapi"])
+            self.assertIn("consentmanager", report["browser"]["cmp"]["vendors"])
+            self.assertIn("consentmanager", report["browser"]["cmp"]["sources"]["js_globals"])
+            self.assertFalse(report["browser"]["cmp"]["first_layer_reject_missing"])
+            pr = report["browser"]["post_reject"]
+            assert pr is not None
+            self.assertEqual(pr["clicked_button"], "Alle ablehnen")
+            self.assertFalse(pr["post_reject_tier1_fired"])
+            shots = report["browser"]["screenshots"]
+            self.assertTrue(shots["desktop"] and Path(shots["desktop"]).is_file())
+            self.assertTrue(shots["mobile"] and Path(shots["mobile"]).is_file())
+            self.assertTrue(shots["after_reject"] and Path(shots["after_reject"]).is_file())
 
 
 if __name__ == "__main__":

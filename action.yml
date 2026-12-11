@@ -42,6 +42,10 @@ inputs:
     description: "Optional path to save the Markdown report (defaults to a file in $RUNNER_TEMP)"
     required: false
     default: ""
+  html-path:
+    description: "Optional path to save a self-contained single-file HTML report"
+    required: false
+    default: ""
 
 outputs:
   json-report:
@@ -50,6 +54,9 @@ outputs:
   markdown-report:
     description: "Path to the generated Markdown audit summary"
     value: ${{ steps.audit.outputs.markdown-report }}
+  html-report:
+    description: "Path to the generated HTML report (when html-path is set)"
+    value: ${{ steps.audit.outputs.html-report }}
   gate-passed:
     description: "'true' if the audit and all requested fail-on gates passed, otherwise 'false'"
     value: ${{ steps.audit.outputs.gate-passed }}
@@ -94,12 +101,16 @@ runs:
         INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
         INPUT_JSON_PATH: ${{ inputs.json-path }}
         INPUT_MARKDOWN_PATH: ${{ inputs.markdown-path }}
+        INPUT_HTML_PATH: ${{ inputs.html-path }}
       run: |
         set -euo pipefail
         json_out="${INPUT_JSON_PATH:-${RUNNER_TEMP}/consent-ai-audit-report.json}"
         md_out="${INPUT_MARKDOWN_PATH:-${RUNNER_TEMP}/consent-ai-audit-report.md}"
 
         args=("$INPUT_URL" "--json-out" "$json_out" "--markdown-out" "$md_out")
+        if [[ -n "$INPUT_HTML_PATH" ]]; then
+          args+=("--html-out" "$INPUT_HTML_PATH")
+        fi
         if [[ "$INPUT_MODE" == "http-only" ]]; then
           args+=("--no-browser")
         fi
@@ -124,6 +135,7 @@ runs:
         {
           echo "json-report=${json_out}"
           echo "markdown-report=${md_out}"
+          echo "html-report=${INPUT_HTML_PATH}"
           echo "exit-code=${rc}"
           if [[ "$rc" -eq 0 ]]; then
             echo "gate-passed=true"

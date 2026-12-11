@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import html as html_lib
 import json
+from pathlib import Path
 from typing import Any
 
 
@@ -59,6 +62,21 @@ def _badge(level: str, detail: str | None = None, color: bool = False) -> str:
     return label
 
 
+def _consent_mode_badge(cm: dict[str, Any] | None, cold: dict[str, Any], color: bool = False) -> str:
+    if cm:
+        gcd_sum = (cm.get("gcd") or {}).get("summary")
+        dom_sum = cm.get("dom_summary")
+        if gcd_sum == "default_granted" or dom_sum == "default_granted":
+            return _badge("RISK", color=color)
+        if gcd_sum == "default_denied" or dom_sum == "default_denied":
+            return _badge("OK", color=color)
+        return _badge("INFO", color=color)
+    has_google = "Google" in (cold.get("vendors_detected") or []) or "Google Tag Manager / gtag" in (cold.get("tier3_loaders") or [])
+    if has_google:
+        return _badge("INFO", "Google tags without CM", color=color)
+    return _badge("INFO", color=color)
+
+
 def format_terminal(report: dict[str, Any], color: bool = False) -> str:
     lines: list[str] = []
     meta = report["meta"]
@@ -88,7 +106,8 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
         lines.append(f"  Tier 2 Denied Pings      : {len(cold['tier2_denied_pings'])}")
         lines.append(f"  Tier 3 Tag Loaders       : {', '.join(cold['tier3_loaders']) or 'none'}")
         cm = cold.get("consent_mode_v2")
-        lines.append(f"  Consent Mode v2          : {_format_consent_mode(cm)}")
+        cm_badge = _consent_mode_badge(cm, cold, color=color)
+        lines.append(f"  Consent Mode v2          : {_format_consent_mode(cm)} {cm_badge}")
         apis = cold.get("privacy_apis") or {}
         if apis.get("tcfapi") or apis.get("gpp"):
             lines.append(f"  Privacy APIs             : __tcfapi={_yn(apis.get('tcfapi'))} | __gpp={_yn(apis.get('gpp'))}")
@@ -202,6 +221,15 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
         f"  Raw HTML Schema JSON-LD  : {_yn(raw_html.get('schema_jsonld_present'))} "
         f"({', '.join(raw_html.get('schema_jsonld_types', [])[:6]) or 'none'}) {schema_badge}"
     )
+    if raw_html.get("available", True):
+        idx_val = "NOINDEX" if raw_html.get("noindex_detected") else "INDEXABLE"
+        idx_badge = _badge("RISK", color=color) if raw_html.get("noindex_detected") else _badge("OK", color=color)
+        lines.append(f"  Indexing (Meta/X-Robots) : {idx_val} {idx_badge}")
+        if raw_html.get("canonical"):
+            lines.append(f"  Canonical                : {raw_html['canonical']}")
+    if robots.get("readable"):
+        sm_badge = _badge("OK", color=color) if robots.get("sitemap_present") else _badge("INFO", "optional", color=color)
+        lines.append(f"  robots.txt Sitemap       : {_yn(robots.get('sitemap_present'))} ({len(robots.get('sitemaps', []))}) {sm_badge}")
     if summary.get("js_main_content_gap_pct") is not None:
         lines.append(
             f"  Raw vs. DOM Content Gap  : {summary['js_main_content_gap_pct']}% "
@@ -227,6 +255,18 @@ def format_terminal(report: dict[str, Any], color: bool = False) -> str:
             lines.append(f"    Triggered              : {', '.join(gate['triggered'])}")
         if gate["skipped"]:
             lines.append(f"    Skipped (n/a in mode)  : {', '.join(gate['skipped'])}")
+    findings = summary.get("findings") or []
+    if findings:
+        lines.append("\n[6] TOP FINDINGS")
+        for item in findings:
+            sev = item.get("severity", "INFO")
+            area = item.get("area", "Audit")
+            msg = item.get("message", "")
+            lines.append(f"  {_badge(sev, color=color)} {area}: {msg}")
+    shots = (browser.get("screenshots") or {}) if browser.get("available") else {}
+    saved_shots = [f"{k}={v}" for k, v in shots.items() if v]
+    if saved_shots:
+        lines.append(f"\n  Screenshots saved        : {', '.join(saved_shots)}")
     lines.append("\nNote: " + summary["disclaimer"])
     lines.append("=" * 78)
     return "\n".join(lines)
@@ -302,6 +342,190 @@ def format_markdown(report: dict[str, Any]) -> str:
     ]
     for k, v in rows:
         lines.append(f"| {k} | {v} |")
+    findings = summary.get("findings") or []
+    if findings:
+        lines.append("")
+        lines.append("### Top Findings")
+        lines.append("")
+        for item in findings:
+            lines.append(f"- **[{item.get('severity', 'INFO')}] {item.get('area', 'Audit')}:** {item.get('message', '')}")
     lines.append("")
     lines.append(f"> {summary['disclaimer']}")
     return "\n".join(lines)
+
+
+def _img_data_uri(path_str: str | None) -> str | None:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.is_file():
+        return None
+    try:
+        b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+        return f"data:image/png;base64,{b64}"
+    except Exception:
+        return None
+
+
+def format_html(report: dict[str, Any]) -> str:
+    """Render a self-contained single-file HTML5 audit report (embeds screenshots if present)."""
+    meta = report["meta"]
+    summary = report["summary"]
+    scores = summary["scores"]
+    browser = report["browser"]
+    gclid = report["gclid_http"]
+    ai = report["ai_and_robots"]
+    robots = ai["robots_txt"]
+    llms = ai["llms_txt"]
+    raw_html = report["raw_html"]
+    esc = html_lib.escape
+
+    def _pill(level: str, text: str | None = None) -> str:
+        cls = {"OK": "ok", "INFO": "info", "RISK": "risk"}.get(level, "info")
+        label = f"{level}: {text}" if text else level
+        return f'<span class="pill {cls}">{esc(label)}</span>'
+
+    def _score_val(v: float | None) -> str:
+        return f"{v:.1f}" if isinstance(v, (int, float)) else "n/a"
+
+    findings_html = "".join(
+        f'<li>{_pill(f.get("severity", "INFO"))} <strong>{esc(f.get("area", "Audit"))}:</strong> {esc(f.get("message", ""))}</li>'
+        for f in (summary.get("findings") or [])
+    )
+
+    rows: list[tuple[str, str]] = [
+        ("Target URL", f"<code>{esc(str(meta['final_url']))}</code> (HTTP {esc(str(meta['http_status']))})"),
+        (
+            "GCLID HTTP Redirect Survival",
+            f"{esc(_yn(gclid.get('survived_http'), 'PRESERVED', 'STRIPPED'))} "
+            f"{_pill('OK') if gclid.get('survived_http') is True else (_pill('RISK') if gclid.get('survived_http') is False else _pill('INFO'))}",
+        ),
+        (
+            "robots.txt",
+            f"{esc(_yn(robots.get('readable')))} (HTTP {esc(str(robots.get('status')))}, "
+            f"UA:* groups: {esc(str(robots.get('wildcard_group_count', 0)))}, sitemaps: {len(robots.get('sitemaps', []))})",
+        ),
+        (
+            "/llms.txt",
+            f"{esc(_yn(llms.get('present')))} ({esc(str(llms.get('origin')))}, ct={esc(str(llms.get('content_type') or 'none'))}, "
+            f"spec_valid={esc(_yn(llms.get('spec_valid')))})",
+        ),
+        (
+            "Raw HTML Indexing & H1",
+            f"{'NOINDEX ' + _pill('RISK') if raw_html.get('noindex_detected') else 'INDEXABLE ' + _pill('OK')} · "
+            f"H1: {esc(_yn(raw_html.get('h1_present')))} · Schema JSON-LD: {esc(_yn(raw_html.get('schema_jsonld_present')))}",
+        ),
+    ]
+
+    if browser.get("available"):
+        cold = browser["cold_load"]
+        cmp_info = browser["cmp"]
+        sgtm = browser["sgtm"]
+        mob = browser["mobile_390px"]
+        rows = [
+            rows[0],
+            (
+                "Cold-Load Tier & Pre-Consent",
+                f"<code>{esc(str(cold['cold_tier_exclusive']))}</code> "
+                f"{_pill('RISK') if cold['tier1_cold_load'] else _pill('OK')}",
+            ),
+            (
+                "Consent Mode v2",
+                f"<code>{esc(_format_consent_mode(cold.get('consent_mode_v2')))}</code>",
+            ),
+            (
+                "CMP & Layer-1 Reject",
+                f"CMP: {esc(_yn(cmp_info['detected']))} ({esc(', '.join(cmp_info.get('vendors') or []) or 'none')}) · "
+                f"Reject missing: {esc(_yn(cmp_info['first_layer_reject_missing']))} "
+                f"{_pill('RISK') if cmp_info['first_layer_reject_missing'] else _pill('OK')}",
+            ),
+            (
+                "Server-Side Tagging (sGTM)",
+                f"<code>{esc(str(sgtm['classification']))}</code>",
+            ),
+            (
+                "Mobile Viewport (390x844)",
+                f"Coverage: {esc(str(mob.get('banner_coverage_pct')))}% · "
+                f"Backdrop: {esc(_yn(mob.get('fullscreen_backdrop')))} · "
+                f"H1 occluded: {esc(_yn(mob.get('h1_occluded')))} "
+                f"{_pill('RISK') if mob.get('combined_mobile_flag') else _pill('OK')}",
+            ),
+            *rows[1:],
+        ]
+
+    table_rows_html = "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows)
+
+    shots_html = ""
+    if browser.get("available"):
+        shots = browser.get("screenshots") or {}
+        cards = []
+        for label, key in (("Desktop Cold Load (1440x900)", "desktop"), ("Mobile Viewport (390x844)", "mobile"), ("After Layer-1 Reject", "after_reject")):
+            uri = _img_data_uri(shots.get(key))
+            if uri:
+                cards.append(f'<figure><figcaption>{esc(label)}</figcaption><img src="{uri}" alt="{esc(label)}"></figure>')
+        if cards:
+            shots_html = f'<section><h2>Captured Screenshots</h2><div class="shots">{"".join(cards)}</div></section>'
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>consent-ai-audit: {esc(str(meta['target_url']))}</title>
+<style>
+  :root {{ --bg:#f8fafc; --card:#ffffff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --ok:#15803d; --ok-bg:#dcfce7; --info:#0369a1; --info-bg:#e0f2fe; --risk:#b91c1c; --risk-bg:#fee2e2; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:32px 20px; font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }}
+  main {{ max-width:980px; margin:0 auto; }}
+  header {{ margin-bottom:24px; }}
+  h1 {{ font-size:22px; margin:0 0 6px; }}
+  h2 {{ font-size:16px; margin:28px 0 12px; }}
+  .meta {{ color:var(--muted); font-size:13px; }}
+  .scores {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin:20px 0; }}
+  .score {{ background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }}
+  .score .k {{ font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }}
+  .score .v {{ font-size:26px; font-weight:700; margin-top:4px; }}
+  .card {{ background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px 20px; }}
+  ul.findings {{ margin:0; padding-left:18px; }}
+  ul.findings li {{ margin:8px 0; }}
+  table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:hidden; }}
+  th, td {{ text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); vertical-align:top; }}
+  th {{ width:260px; color:var(--muted); font-weight:600; background:#f8fafc; }}
+  tr:last-child th, tr:last-child td {{ border-bottom:none; }}
+  code {{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:13px; background:#f1f5f9; padding:1px 5px; border-radius:4px; }}
+  .pill {{ display:inline-block; font-size:11px; font-weight:700; padding:2px 7px; border-radius:999px; letter-spacing:.03em; vertical-align:middle; }}
+  .pill.ok {{ color:var(--ok); background:var(--ok-bg); }}
+  .pill.info {{ color:var(--info); background:var(--info-bg); }}
+  .pill.risk {{ color:var(--risk); background:var(--risk-bg); }}
+  .shots {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; }}
+  figure {{ margin:0; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; }}
+  figcaption {{ font-size:13px; font-weight:600; color:var(--muted); margin-bottom:8px; }}
+  figure img {{ width:100%; height:auto; border:1px solid var(--line); border-radius:4px; display:block; }}
+  footer {{ margin-top:24px; font-size:12px; color:var(--muted); }}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Consent &amp; AI Crawler Audit</h1>
+    <div class="meta">Target: <code>{esc(str(meta['target_url']))}</code> · Mode: <code>{esc(str(meta['mode']))}</code> · Generated: {esc(str(meta['timestamp_utc']))} · consent-ai-audit v{esc(str(meta['tool_version']))}</div>
+  </header>
+  <section class="scores">
+    <div class="score"><div class="k">Tracking</div><div class="v">{_score_val(scores.get('pillar_1_tracking'))}</div></div>
+    <div class="score"><div class="k">Consent</div><div class="v">{_score_val(scores.get('pillar_2_consent'))}</div></div>
+    <div class="score"><div class="k">Mobile UX</div><div class="v">{_score_val(scores.get('pillar_3_mobile'))}</div></div>
+    <div class="score"><div class="k">AI &amp; HTML</div><div class="v">{_score_val(scores.get('pillar_4_ai_raw_html'))}</div></div>
+  </section>
+  <section>
+    <h2>Top Findings</h2>
+    <div class="card"><ul class="findings">{findings_html}</ul></div>
+  </section>
+  <section>
+    <h2>Technical Checks</h2>
+    <table>{table_rows_html}</table>
+  </section>
+  {shots_html}
+  <footer>{esc(str(summary['disclaimer']))} · Methodology: {esc(str(meta['methodology_ref']))}</footer>
+</main>
+</body>
+</html>"""

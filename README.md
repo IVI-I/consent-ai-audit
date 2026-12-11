@@ -113,10 +113,10 @@ consent-ai-audit https://example.com --fail-on tier1,gclid-loss,sgtm-mismatch,du
 # Fast zero-dependency HTTP/DNS/GCLID/robots.txt/llms.txt/raw-HTML audit
 consent-ai-audit https://example.com --no-browser
 
-# Machine-readable JSON or ticket-ready Markdown (or both in a single browser run)
+# Machine-readable JSON, Markdown, or a portable single-file HTML report with embedded screenshots
 consent-ai-audit https://example.com --json -o audit.json
 consent-ai-audit https://example.com --markdown
-consent-ai-audit https://example.com --json-out audit.json --markdown-out audit.md
+consent-ai-audit https://example.com --screenshots ./shots --html-out audit.html --json-out audit.json --markdown-out audit.md
 
 # Reuse an existing local Chrome or Edge installation instead of bundled Chromium
 consent-ai-audit https://example.com --browser-channel chrome
@@ -126,7 +126,7 @@ consent-ai-audit https://example.com --browser-channel chrome
 
 ## GitHub Action (`IVI-I/consent-ai-audit`)
 
-Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. In a single browser pass, it writes the Markdown summary table to `$GITHUB_STEP_SUMMARY`, saves JSON and Markdown report files, and exposes `gate-passed`, `exit-code`, `json-report`, and `markdown-report` outputs:
+Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. In a single browser pass, it writes the Markdown summary table to `$GITHUB_STEP_SUMMARY`, saves JSON, Markdown, and optional HTML report files, and exposes `gate-passed`, `exit-code`, `json-report`, `markdown-report`, and `html-report` outputs:
 
 ```yaml
 name: Post-Deploy Consent & Tracking Gate
@@ -142,19 +142,19 @@ jobs:
     steps:
       - name: Run consent & AI crawler gate
         id: audit
-        uses: IVI-I/consent-ai-audit@v0.3.0
+        uses: IVI-I/consent-ai-audit@v0.4.0
         with:
           url: https://your-site.example
           mode: full # or 'http-only' for zero-dependency HTTP/DNS/robots/llms checks
           interactive: "false"
-          fail-on: tier1,gclid-loss,sgtm-mismatch,dup-wildcard
+          fail-on: tier1,gclid-loss,sgtm-mismatch,dup-wildcard,noindex
           write-summary: "true"
 ```
 
 ### Action Inputs & Outputs
 
-- **Inputs:** `url` (required), `mode` (`full` | `http-only`, default `full`), `interactive` (`true` | `false`), `fail-on`, `timeout` (default `20`), `write-summary` (default `true`), `python-version` (default `3.12`), `json-path`, `markdown-path`.
-- **Outputs:** `json-report`, `markdown-report`, `gate-passed` (`true` | `false`), `exit-code` (`0` | `1` | `2`).
+- **Inputs:** `url` (required), `mode` (`full` | `http-only`, default `full`), `interactive` (`true` | `false`), `fail-on`, `timeout` (default `20`), `write-summary` (default `true`), `python-version` (default `3.12`), `json-path`, `markdown-path`, `html-path`.
+- **Outputs:** `json-report`, `markdown-report`, `html-report`, `gate-passed` (`true` | `false`), `exit-code` (`0` | `1` | `2`).
 
 ---
 
@@ -176,6 +176,7 @@ This repository ships an open-standard Agent Skill at [`skills/consent-ai-audit/
 | `gclid-loss` | Synthetic `?gclid=` parameter is stripped by HTTP redirect or client JS | Yes (HTTP hops) |
 | `mobile-block` | `390×844` mobile banner triggers fullscreen backdrop or `<h1>` occlusion | No (skipped) |
 | `missing-h1` | Initial raw server HTML contains no `<h1>` element | Yes |
+| `noindex` | Page sends a `noindex` directive via `<meta name="robots">` or `X-Robots-Tag` | Yes |
 | `split-wildcard` | `robots.txt` has Cloudflare `Content-Signal` plus duplicate `User-agent: *` groups | Yes |
 | `dup-wildcard` | `robots.txt` contains more than one `User-agent: *` group | Yes |
 | `post-reject` | `--interactive` clicked reject and Tier 1 signals fired afterwards | No (requires `--interactive`) |

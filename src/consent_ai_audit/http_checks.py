@@ -244,6 +244,7 @@ def parse_robots_txt(raw_text: str) -> dict[str, Any]:
 
     content_signal_lines: list[str] = []
     content_usage_lines: list[str] = []
+    sitemaps: list[str] = []
 
     for raw_line in raw_text.splitlines():
         line = raw_line.split("#", 1)[0].strip()
@@ -252,6 +253,11 @@ def parse_robots_txt(raw_text: str) -> dict[str, Any]:
         key, val = line.split(":", 1)
         key_l = key.strip().lower()
         val_s = val.strip()
+
+        if key_l == "sitemap":
+            if val_s and val_s not in sitemaps:
+                sitemaps.append(val_s)
+            continue
 
         if key_l == "user-agent":
             if in_rules and current_agents:
@@ -303,6 +309,8 @@ def parse_robots_txt(raw_text: str) -> dict[str, Any]:
         "content_signal_multi_group_split": bool(content_signal_lines) and wildcard_group_count > 1,
         "content_usage_present": bool(content_usage_lines),
         "content_usage_values": content_usage_lines,
+        "sitemap_present": bool(sitemaps),
+        "sitemaps": sitemaps,
         "bots": bot_policies,
     }
 
@@ -407,6 +415,8 @@ def check_robots_and_ai_files(base_url: str, homepage_headers: dict[str, str], t
             "content_signal_present": False,
             "content_signal_multi_group_split": False,
             "content_usage_present": False,
+            "sitemap_present": False,
+            "sitemaps": [],
             "bots": {bot: "unknown" for bot in AI_CRAWLER_TOKENS},
         }
 
@@ -455,27 +465,51 @@ class _SimpleHTMLInspector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._in_h1 = False
         self._h1_buf: list[str] = []
+        self._in_title = False
+        self._title_buf: list[str] = []
         self._in_jsonld = False
         self._jsonld_buf: list[str] = []
         self._skip_depth = 0
         self._text_chunks: list[str] = []
         self.h1_texts: list[str] = []
+        self.title: str | None = None
+        self.meta_description: str | None = None
+        self.meta_robots: str | None = None
+        self.canonical: str | None = None
+        self.html_lang: str | None = None
         self.jsonld_blocks: list[str] = []
         self.tdm_meta: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
-        if t in ("script", "style", "noscript", "svg", "template"):
+        if t == "html" and attr_map.get("lang") and self.html_lang is None:
+            self.html_lang = attr_map["lang"].strip()
+        elif t in ("script", "style", "noscript", "svg", "template"):
             self._skip_depth += 1
             if t == "script" and "application/ld+json" in attr_map.get("type", "").lower():
                 self._in_jsonld = True
                 self._jsonld_buf = []
+        elif t == "title" and self.title is None:
+            self._in_title = True
+            self._title_buf = []
         elif t == "h1":
             self._in_h1 = True
             self._h1_buf = []
-        elif t == "meta" and attr_map.get("name", "").lower() == "tdm-reservation":
-            self.tdm_meta = attr_map.get("content")
+        elif t == "meta":
+            name = attr_map.get("name", "").strip().lower()
+            content = attr_map.get("content", "").strip()
+            if name == "tdm-reservation":
+                self.tdm_meta = content
+            elif name == "description" and content and self.meta_description is None:
+                self.meta_description = content[:220]
+            elif name == "robots" and content and self.meta_robots is None:
+                self.meta_robots = content.lower()
+        elif t == "link":
+            rel_tokens = attr_map.get("rel", "").lower().split()
+            href = attr_map.get("href", "").strip()
+            if "canonical" in rel_tokens and href and self.canonical is None:
+                self.canonical = href
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -484,6 +518,11 @@ class _SimpleHTMLInspector(HTMLParser):
                 self.jsonld_blocks.append("".join(self._jsonld_buf).strip())
                 self._in_jsonld = False
             self._skip_depth = max(0, self._skip_depth - 1)
+        elif t == "title" and self._in_title:
+            txt = re.sub(r"\s+", " ", "".join(self._title_buf)).strip()
+            if txt:
+                self.title = txt[:160]
+            self._in_title = False
         elif t == "h1" and self._in_h1:
             txt = re.sub(r"\s+", " ", "".join(self._h1_buf)).strip()
             if txt:
@@ -493,6 +532,8 @@ class _SimpleHTMLInspector(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_jsonld:
             self._jsonld_buf.append(data)
+        if self._in_title:
+            self._title_buf.append(data)
         if self._in_h1:
             self._h1_buf.append(data)
         if self._skip_depth == 0:
@@ -519,7 +560,7 @@ def _extract_jsonld_types(node: Any, out: set[str]) -> None:
             _extract_jsonld_types(item, out)
 
 
-def inspect_raw_html(html_text: str) -> dict[str, Any]:
+def inspect_raw_html(html_text: str, headers: dict[str, str] | None = None) -> dict[str, Any]:
     """Analyze raw server HTML before JavaScript execution."""
     parser = _SimpleHTMLInspector()
     try:
@@ -543,7 +584,20 @@ def inspect_raw_html(html_text: str) -> dict[str, Any]:
         if any(marker in lower_html for marker in markers)
     ]
 
+    x_robots = (headers or {}).get("x-robots-tag", "").strip().lower() or None
+    noindex = bool(
+        (parser.meta_robots and "noindex" in parser.meta_robots)
+        or (x_robots and "noindex" in x_robots)
+    )
+
     return {
+        "title": parser.title,
+        "meta_description": parser.meta_description,
+        "html_lang": parser.html_lang,
+        "canonical": parser.canonical,
+        "meta_robots": parser.meta_robots,
+        "x_robots_tag": x_robots,
+        "noindex_detected": noindex,
         "h1_present": bool(parser.h1_texts),
         "h1_count": len(parser.h1_texts),
         "h1_first": parser.h1_texts[0][:140] if parser.h1_texts else None,

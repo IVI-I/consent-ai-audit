@@ -18,7 +18,7 @@ from .http_checks import (
     fetch_url,
     inspect_raw_html,
 )
-from .reporters import format_json, format_markdown, format_terminal
+from .reporters import format_html, format_json, format_markdown, format_terminal
 from .scoring import FAIL_ON_RULES, build_audit_summary, parse_fail_on_rules
 
 
@@ -39,6 +39,7 @@ def audit_url(
     timeout: float = 20.0,
     browser_channel: str | None = None,
     fail_on: list[str] | None = None,
+    screenshots_dir: str | None = None,
 ) -> dict[str, Any]:
     """Run full single-URL audit and return structured report dictionary."""
     target = normalize_url(url)
@@ -47,10 +48,17 @@ def audit_url(
     final_url = raw_res["final_url"] or target
     raw_ok = bool(raw_res["ok"] and raw_res["status"] and 200 <= raw_res["status"] < 300 and raw_res["body"])
     if raw_ok:
-        raw_html = {"available": True, **inspect_raw_html(raw_res["body"])}
+        raw_html = {"available": True, **inspect_raw_html(raw_res["body"], headers=raw_res["headers"])}
     else:
         raw_html = {
             "available": False,
+            "title": None,
+            "meta_description": None,
+            "html_lang": None,
+            "canonical": None,
+            "meta_robots": None,
+            "x_robots_tag": None,
+            "noindex_detected": False,
             "h1_present": False,
             "h1_count": 0,
             "h1_first": None,
@@ -71,6 +79,7 @@ def audit_url(
             interactive=interactive,
             browser_channel=browser_channel,
             raw_html_cmp_hints=raw_html.get("cmp_html_hints"),
+            screenshots_dir=screenshots_dir,
         )
     else:
         browser = {"available": False, "error": "disabled via --no-browser"}
@@ -131,6 +140,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-o", "--output", help="Write primary report output to file instead of stdout")
     parser.add_argument("--json-out", help="Additionally write structured JSON report to file")
     parser.add_argument("--markdown-out", help="Additionally write Markdown summary table to file")
+    parser.add_argument("--html-out", help="Additionally write a self-contained single-file HTML report")
+    parser.add_argument(
+        "--screenshots",
+        help="Directory to save desktop (1440x900) and mobile (390x844) PNG screenshots (embedded into --html-out)",
+    )
     parser.add_argument(
         "--github-summary",
         action="store_true",
@@ -167,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             browser_channel=args.browser_channel,
             fail_on=fail_on_rules,
+            screenshots_dir=args.screenshots,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -200,6 +215,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.markdown_out and md_text is not None:
         _write_text_file(args.markdown_out, md_text + "\n")
+
+    if args.html_out:
+        _write_text_file(args.html_out, format_html(report) + "\n")
 
     if args.github_summary and md_text is not None:
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

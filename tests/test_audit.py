@@ -485,6 +485,7 @@ class LocalHttpIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             json_path = Path(tmp) / "out" / "report.json"
             md_path = Path(tmp) / "out" / "report.md"
+            html_path = Path(tmp) / "out" / "report.html"
             summary_path = Path(tmp) / "step_summary.md"
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}):
                 rc = cli_main([
@@ -494,18 +495,32 @@ class LocalHttpIntegrationTests(unittest.TestCase):
                     str(json_path),
                     "--markdown-out",
                     str(md_path),
+                    "--html-out",
+                    str(html_path),
                     "--github-summary",
                     "--fail-on",
-                    "missing-h1",
+                    "missing-h1,noindex",
                 ])
             self.assertEqual(rc, 0)
             self.assertTrue(json_path.is_file())
             self.assertTrue(md_path.is_file())
+            self.assertTrue(html_path.is_file())
             self.assertTrue(summary_path.is_file())
             parsed = json.loads(json_path.read_text(encoding="utf-8"))
             self.assertEqual(parsed["meta"]["tool"], "consent-ai-audit")
+            self.assertTrue(parsed["summary"]["findings"])
             self.assertIn("| Check | Result |", md_path.read_text(encoding="utf-8"))
+            self.assertIn("<!doctype html>", html_path.read_text(encoding="utf-8"))
             self.assertIn("## Consent & AI Audit:", summary_path.read_text(encoding="utf-8"))
+
+        noindex_html = inspect_raw_html(
+            '<html lang="de"><head><title>Test</title><meta name="robots" content="noindex,nofollow">'
+            '<link rel="canonical" href="https://example.de/"></head><body><h1>Hi</h1></body></html>'
+        )
+        self.assertTrue(noindex_html["noindex_detected"])
+        self.assertEqual(noindex_html["canonical"], "https://example.de/")
+        self.assertEqual(noindex_html["html_lang"], "de")
+        self.assertEqual(noindex_html["title"], "Test")
 
 
 if __name__ == "__main__":

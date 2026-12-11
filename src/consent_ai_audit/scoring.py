@@ -12,6 +12,7 @@ FAIL_ON_RULES: dict[str, str] = {
     "gclid-loss": "gclid_redirect_or_js_loss",
     "mobile-block": "mobile_banner_backdrop_or_h1_occluded",
     "missing-h1": "raw_html_h1_missing",
+    "noindex": "noindex_detected",
     "split-wildcard": "robots_content_signal_multi_group_split",
     "dup-wildcard": "robots_duplicate_wildcard_groups",
     "post-reject": "post_reject_tier1_fired",
@@ -115,6 +116,11 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
             if raw_html.get("available", True)
             else None
         ),
+        "noindex_detected": (
+            bool(raw_html.get("noindex_detected"))
+            if raw_html.get("available", True)
+            else None
+        ),
         "robots_content_signal_multi_group_split": bool(robots.get("content_signal_multi_group_split")),
         "robots_duplicate_wildcard_groups": bool(robots.get("rfc9309_duplicate_wildcard_groups")),
         "post_reject_tier1_fired": (
@@ -187,15 +193,136 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
     core_5_triggered = sum(1 for v in core_5 if v is True)
 
     gate = evaluate_fail_on_gate(flags, fail_on_rules or [])
+    findings = build_actionable_findings(report, flags)
 
     return {
         "js_main_content_gap_pct": js_gap_pct,
         "core_5_risk_count": core_5_triggered if has_browser else None,
         "flags": flags,
         "scores": scores,
+        "findings": findings,
         "gate": gate,
         "disclaimer": (
             "Technical observation only, not legal advice. Pre-consent cookies/beacons, DNS IP-prefix "
             "mismatches, and robots.txt rules describe observable technical signals."
         ),
     }
+
+
+def build_actionable_findings(report: dict[str, Any], flags: dict[str, bool | None]) -> list[dict[str, str]]:
+    """Produce concise, plain-language technical findings from observed audit signals."""
+    findings: list[dict[str, str]] = []
+    browser = report.get("browser", {})
+    has_browser = bool(browser.get("available"))
+    raw_html = report.get("raw_html", {})
+    robots = report.get("ai_and_robots", {}).get("robots_txt", {})
+
+    if has_browser:
+        cold = browser.get("cold_load", {})
+        cmp_info = browser.get("cmp", {})
+        mob = browser.get("mobile_390px", {})
+
+        if flags.get("tier1_cold_load") is True:
+            cookies = cold.get("tracking_cookies") or []
+            beacons = sorted({b.get("vendor", "unknown") for b in cold.get("tier1_beacons", [])})
+            parts = []
+            if cookies:
+                parts.append(f"cookies: {', '.join(cookies[:5])}")
+            if beacons:
+                parts.append(f"beacons: {', '.join(beacons[:5])}")
+            detail = f" ({'; '.join(parts)})" if parts else ""
+            findings.append({
+                "severity": "RISK",
+                "area": "Consent",
+                "message": f"Pre-consent Tier 1 tracking fired on cold load{detail}. Gate tags behind consent or set Consent Mode v2 default denied.",
+            })
+
+        if flags.get("first_layer_reject_missing") is True:
+            vendors = ", ".join(cmp_info.get("vendors") or []) or "detected CMP"
+            findings.append({
+                "severity": "RISK",
+                "area": "Consent",
+                "message": f"No explicit layer-1 reject or essential-only button found for {vendors}.",
+            })
+
+        if flags.get("post_reject_tier1_fired") is True:
+            pr = browser.get("post_reject") or {}
+            btn = pr.get("clicked_button") or "reject button"
+            findings.append({
+                "severity": "RISK",
+                "area": "Consent",
+                "message": f"Tier 1 tracking signals fired even after clicking '{btn}'.",
+            })
+
+        cm = cold.get("consent_mode_v2")
+        if cm:
+            gcd_sum = (cm.get("gcd") or {}).get("summary")
+            dom_sum = cm.get("dom_summary")
+            if gcd_sum == "default_granted" or dom_sum == "default_granted":
+                findings.append({
+                    "severity": "RISK",
+                    "area": "Consent",
+                    "message": "Google Consent Mode v2 defaults to granted on cold load instead of denied.",
+                })
+        elif "Google" in (cold.get("vendors_detected") or []) or "Google Tag Manager / gtag" in (cold.get("tier3_loaders") or []):
+            findings.append({
+                "severity": "INFO",
+                "area": "Consent",
+                "message": "Google tags loaded without observable Consent Mode v2 signals (neither gcs/gcd nor DOM ics/dataLayer).",
+            })
+
+        if flags.get("sgtm_subdomain_ip_mismatch") is True:
+            findings.append({
+                "severity": "RISK",
+                "area": "Tracking",
+                "message": "Server-side GTM subdomain fails WebKit IPv4 /16 & IPv6 /64 prefix match (7-day Safari cookie cap exposure).",
+            })
+
+        if flags.get("mobile_banner_backdrop_or_h1_occluded") is True:
+            cov = mob.get("banner_coverage_pct")
+            cov_s = f"{cov}% viewport coverage" if cov is not None else "fullscreen overlay"
+            h1_s = " and occludes <h1>" if mob.get("h1_occluded") else ""
+            findings.append({
+                "severity": "RISK",
+                "area": "Mobile",
+                "message": f"Mobile (390x844) consent banner blocks the screen ({cov_s}{h1_s}). Consider a compact bottom banner without fullscreen backdrop.",
+            })
+
+    if flags.get("gclid_redirect_or_js_loss") is True:
+        stripped_by = report.get("gclid_http", {}).get("stripped_by") or "client-side JS"
+        findings.append({
+            "severity": "RISK",
+            "area": "Tracking",
+            "message": f"Synthetic ?gclid= parameter was stripped ({stripped_by}), risking Google Ads conversion attribution loss.",
+        })
+
+    if flags.get("noindex_detected") is True:
+        findings.append({
+            "severity": "RISK",
+            "area": "AI/SEO",
+            "message": "Page sends a noindex directive (meta robots or X-Robots-Tag), blocking search indexing.",
+        })
+
+    if flags.get("raw_html_h1_missing") is True:
+        findings.append({
+            "severity": "RISK",
+            "area": "AI/SEO",
+            "message": "No <h1> element found in raw server HTML (only JS-rendered or missing).",
+        })
+
+    if flags.get("robots_content_signal_multi_group_split") is True or flags.get("robots_duplicate_wildcard_groups") is True:
+        cnt = robots.get("wildcard_group_count", 2)
+        findings.append({
+            "severity": "RISK",
+            "area": "AI/SEO",
+            "message": f"robots.txt has {cnt} User-agent: * groups, which breaks non-RFC-9309 first-group-wins parsers.",
+        })
+
+    if not any(f["severity"] == "RISK" for f in findings):
+        findings.append({
+            "severity": "OK",
+            "area": "Summary",
+            "message": "No critical pre-consent tracking, GCLID, mobile banner, or indexing risks triggered.",
+        })
+
+    return findings

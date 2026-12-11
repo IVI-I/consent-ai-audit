@@ -1,3 +1,3 @@
 """Single-URL web measurement auditor for consent, tracking, mobile UX, and AI crawlers."""
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"

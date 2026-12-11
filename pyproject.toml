@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "consent-ai-audit"
-version = "0.3.1"
+version = "0.4.0"
 description = "Single-URL CLI auditor for pre-consent tracking, Google Consent Mode v2, server-side GTM IP-prefix exposure, GCLID redirect survival, mobile banner UX, and AI crawler directives."
 readme = "README.md"
 license = { text = "MIT" }

@@ -1,6 +1,6 @@
 name: "Consent & AI Crawler Audit"
 author: "Matthias Huber (flipworks)"
-description: "CI regression gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix exposure, GCLID survival, mobile banner UX, and AI crawler directives."
+description: "CI gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix, GCLID survival, mobile UX & AI crawlers."
 
 branding:
   icon: "shield"

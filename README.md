@@ -3,10 +3,10 @@
 [![CI](https://github.com/IVI-I/consent-ai-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/IVI-I/consent-ai-audit/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/consent-ai-audit.svg)](https://pypi.org/project/consent-ai-audit/)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Consent%20%26%20AI%20Crawler%20Audit-blue?logo=github)](https://github.com/marketplace/actions/consent-ai-crawler-audit)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/IVI-I/consent-ai-audit/blob/main/LICENSE)
 [![Methodology DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24899638.svg)](https://doi.org/10.5281/zenodo.24899638)
 
-Fail-closed **pre-consent tracking & Google Consent Mode v2 CI gate** (CLI + [GitHub Marketplace Action](https://github.com/marketplace/actions/consent-ai-crawler-audit)) for single-URL web measurement audits. Catches pre-consent cookies/beacons, missing layer-1 reject buttons, and broken Consent Mode v2 (`gcs`/`gcd` + Basic DOM state) before they linger in production, alongside **server-side GTM WebKit IP-prefix exposure**, **`?gclid=` redirect survival**, **mobile banner UX (`390×844`)**, and **AI crawler directives (`robots.txt`, duplicate `User-agent: *` blocks, Cloudflare `Content-Signal`, IETF `Content-Usage`, `/llms.txt`)**.
+Fail-closed **pre-consent tracking & Google Consent Mode v2 CI gate** ([PyPI CLI](https://pypi.org/project/consent-ai-audit/) + [GitHub Marketplace Action](https://github.com/marketplace/actions/consent-ai-crawler-audit)) for post-deploy web measurement checks. Catches pre-consent cookies/beacons, missing layer-1 reject buttons, and broken Consent Mode v2 (`gcs`/`gcd` + Basic DOM state) before they linger in production, plus sGTM WebKit IP-prefix exposure, `?gclid=` redirect loss, mobile banner blocking (`390×844`), and AI crawler directives (`robots.txt`, `/llms.txt`).
 
 Built as the open-source single-URL companion to Technical Report **FW-TR-2026-01** (*Tracking, Consent, Mobile UX, and AI Crawlers on 972 Google Ads Advertiser Websites in Germany*, [doi:10.5281/zenodo.24899638](https://doi.org/10.5281/zenodo.24899638), replication repo [`IVI-I/de-tracking-ai-2026`](https://github.com/IVI-I/de-tracking-ai-2026)).
 
@@ -16,7 +16,7 @@ Built as the open-source single-URL companion to Technical Report **FW-TR-2026-0
 
 ```text
 ==============================================================================
-consent-ai-audit v0.5.0  |  https://example.com/
+consent-ai-audit v0.5.1  |  https://example.com/
 Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 ==============================================================================
 
@@ -102,6 +102,9 @@ The `--no-browser` mode runs on the Python 3 standard library alone with zero th
 
 ```bash
 pip install consent-ai-audit
+
+# Or run once without installing via uvx:
+uvx consent-ai-audit https://example.com --no-browser
 ```
 
 ---
@@ -137,7 +140,7 @@ consent-ai-audit https://example.com --browser-channel chrome
 
 ## GitHub Action (`IVI-I/consent-ai-audit`)
 
-Available on the [GitHub Marketplace (`Consent & AI Crawler Audit`)](https://github.com/marketplace/actions/consent-ai-crawler-audit). Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. Use `@v0` to track non-breaking `0.x` updates automatically (or pin `@v0.5.0` / a full commit SHA for strict immutability).
+Available on the [GitHub Marketplace (`Consent & AI Crawler Audit`)](https://github.com/marketplace/actions/consent-ai-crawler-audit). Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. Use `@v0` to track non-breaking `0.x` updates automatically (or pin `@v0.5.1` / a full commit SHA for strict immutability).
 
 > **Report-only by default:** Without `fail-on`, the CLI and GitHub Action write the audit report and always exit `0`. Set `fail-on` to enable fail-closed CI gating.
 
@@ -180,7 +183,7 @@ jobs:
 
 ## Agent Skill (`skills/consent-ai-audit/SKILL.md`)
 
-This repository ships an open-standard Agent Skill at [`skills/consent-ai-audit/SKILL.md`](./skills/consent-ai-audit/SKILL.md) compatible with Claude Code, OpenAI Codex, Antigravity, and other `SKILL.md`-aware coding agents. Copy or symlink `skills/consent-ai-audit/` into your agent's skills directory to let agents run structured single-URL tracking, Consent Mode v2, and AI-crawler audits on demand.
+This repository ships an open-standard Agent Skill at [`skills/consent-ai-audit/SKILL.md`](https://github.com/IVI-I/consent-ai-audit/blob/main/skills/consent-ai-audit/SKILL.md) compatible with Claude Code, OpenAI Codex, Antigravity, and other `SKILL.md`-aware coding agents. Copy or symlink `skills/consent-ai-audit/` into your agent's skills directory to let agents run structured single-URL tracking, Consent Mode v2, and AI-crawler audits on demand.
 
 ---
 
@@ -234,6 +237,6 @@ python -m unittest discover -s tests -p "test_browser_e2e.py" -v
 
 ## License & Citation
 
-Source code is licensed under the [MIT License](./LICENSE). If referencing the underlying empirical benchmark or taxonomy, please cite:
+Source code is licensed under the [MIT License](https://github.com/IVI-I/consent-ai-audit/blob/main/LICENSE). If referencing the underlying empirical benchmark or taxonomy, please cite:
 
 > Huber, M. (2026). *Tracking, consent, mobile UX, and AI crawlers on 972 Google Ads advertiser websites in Germany* (Technical Report No. FW-TR-2026-01, Version 1.0). flipworks. https://doi.org/10.5281/zenodo.24899638

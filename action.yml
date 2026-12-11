@@ -1,6 +1,6 @@
 name: "Consent & AI Crawler Audit"
 author: "Matthias Huber (flipworks)"
-description: "Fail-closed CI gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix, GCLID, mobile UX & AI crawlers."
+description: "Fail-closed CI gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix, GCLID, mobile UX, and AI crawlers."
 
 branding:
   icon: "shield"

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "consent-ai-audit"
-version = "0.5.0"
+version = "0.5.1"
 description = "Fail-closed single-URL CLI auditor and CI gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix exposure, GCLID survival, mobile banner UX, and AI crawler directives."
 readme = "README.md"
 license = { text = "MIT" }
@@ -46,6 +46,8 @@ dev = ["playwright>=1.45.0"]
 [project.urls]
 Homepage = "https://github.com/IVI-I/consent-ai-audit"
 Repository = "https://github.com/IVI-I/consent-ai-audit"
+Marketplace = "https://github.com/marketplace/actions/consent-ai-crawler-audit"
+Issues = "https://github.com/IVI-I/consent-ai-audit/issues"
 Study = "https://doi.org/10.5281/zenodo.24899638"
 
 [project.scripts]

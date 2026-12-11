@@ -16,6 +16,34 @@ def _yn(val: bool | None, yes: str = "YES", no: str = "NO", na: str = "n/a") -> 
     return yes if val else no
 
 
+def _format_consent_mode(cm: dict[str, Any] | None) -> str:
+    if not cm:
+        return "not observed on cold load"
+    gcs = cm.get("gcs")
+    gcd = cm.get("gcd")
+    impl_mode = cm.get("implementation_mode")
+    dom_summary = cm.get("dom_summary")
+    dom_sources = cm.get("dom_sources") or []
+
+    if gcs or gcd:
+        gcs_s = gcs["raw"] if gcs else "-"
+        gcd_s = f"{gcd['raw']} ({gcd['summary']})" if gcd else "-"
+        extra = ""
+        if impl_mode == "advanced" and dom_sources:
+            extra = " [advanced + DOM]"
+        elif impl_mode == "advanced":
+            extra = " [advanced]"
+        elif impl_mode:
+            extra = f" [{impl_mode}]"
+        return f"gcs={gcs_s} | gcd={gcd_s}{extra}"
+
+    if impl_mode == "basic" or dom_sources:
+        src_s = ", ".join(dom_sources) if dom_sources else "DOM"
+        return f"basic ({dom_summary or 'set'} via {src_s}, no cold-load ping)"
+
+    return "not observed on cold load"
+
+
 def format_terminal(report: dict[str, Any]) -> str:
     lines: list[str] = []
     meta = report["meta"]
@@ -44,12 +72,10 @@ def format_terminal(report: dict[str, Any]) -> str:
         lines.append(f"  Tier 2 Denied Pings      : {len(cold['tier2_denied_pings'])}")
         lines.append(f"  Tier 3 Tag Loaders       : {', '.join(cold['tier3_loaders']) or 'none'}")
         cm = cold.get("consent_mode_v2")
-        if cm:
-            gcs_s = cm["gcs"]["raw"] if cm.get("gcs") else "-"
-            gcd_s = f"{cm['gcd']['raw']} ({cm['gcd']['summary']})" if cm.get("gcd") else "-"
-            lines.append(f"  Consent Mode v2          : gcs={gcs_s} | gcd={gcd_s}")
-        else:
-            lines.append("  Consent Mode v2          : not observed on cold load")
+        lines.append(f"  Consent Mode v2          : {_format_consent_mode(cm)}")
+        apis = cold.get("privacy_apis") or {}
+        if apis.get("tcfapi") or apis.get("gpp"):
+            lines.append(f"  Privacy APIs             : __tcfapi={_yn(apis.get('tcfapi'))} | __gpp={_yn(apis.get('gpp'))}")
         lines.append(f"  CMP Detected             : {_yn(cmp_info['detected'])} ({', '.join(cmp_info['vendors']) or 'generic/none'})")
         lines.append(f"  Layer-1 Reject Missing   : {_yn(cmp_info['first_layer_reject_missing'])}")
         lines.append(f"  Server-Side Tagging      : {sgtm['classification']}")
@@ -77,11 +103,15 @@ def format_terminal(report: dict[str, Any]) -> str:
     if browser.get("available"):
         mob = browser["mobile_390px"]
         lines.append("\n[3] MOBILE VIEWPORT (390x844 px)")
-        lines.append(f"  Mobile Banner Visible    : {_yn(mob['banner_visible'])}")
-        lines.append(f"  Raw Banner Coverage      : {mob['banner_coverage_pct']}%")
-        lines.append(f"  Fullscreen Backdrop      : {_yn(mob['fullscreen_backdrop'])}")
-        lines.append(f"  H1 Occluded              : {_yn(mob['h1_occluded'])}")
-        lines.append(f"  Combined Mobile Flag     : {_yn(mob['combined_mobile_flag'])}")
+        if mob.get("error"):
+            lines.append(f"  Mobile Check Skipped     : {mob['error']}")
+        else:
+            cov_s = f"{mob['banner_coverage_pct']}%" if mob.get("banner_coverage_pct") is not None else "n/a"
+            lines.append(f"  Mobile Banner Visible    : {_yn(mob.get('banner_visible'))}")
+            lines.append(f"  Raw Banner Coverage      : {cov_s}")
+            lines.append(f"  Fullscreen Backdrop      : {_yn(mob.get('fullscreen_backdrop'))}")
+            lines.append(f"  H1 Occluded              : {_yn(mob.get('h1_occluded'))}")
+            lines.append(f"  Combined Mobile Flag     : {_yn(mob.get('combined_mobile_flag'))}")
 
     lines.append("\n[4] AI CRAWLERS, ROBOTS.TXT & RAW HTML")
     lines.append(f"  robots.txt Readable      : {_yn(robots.get('readable'))} (HTTP {robots.get('status')})")
@@ -98,9 +128,12 @@ def format_terminal(report: dict[str, Any]) -> str:
         f"  IETF Content-Usage       : robots.txt={_yn(robots.get('content_usage_present'))} | "
         f"HTTP header={ai.get('http_content_usage_header') or 'none'}"
     )
+    llms_ct = llms.get("content_type") or "none"
+    llms_extra = f", spec_valid={_yn(llms.get('spec_valid'))}, links={llms.get('markdown_link_count', 0)}" if llms.get("present") else ""
+    llms_non_text = ", non_text=YES" if llms.get("non_text_response") else ""
     lines.append(
         f"  /llms.txt                : {_yn(llms.get('present'))} "
-        f"(origin={llms.get('origin')}, bytes={llms.get('bytes')}, soft404={_yn(llms.get('html_soft_404'))})"
+        f"(origin={llms.get('origin')}, ct={llms_ct}, bytes={llms.get('bytes')}{llms_extra}, soft404={_yn(llms.get('html_soft_404'))}{llms_non_text})"
     )
     lines.append(
         f"  Raw HTML <h1>            : {_yn(raw_html.get('h1_present'))} "
@@ -150,14 +183,20 @@ def format_markdown(report: dict[str, Any]) -> str:
     raw_html = report["raw_html"]
     bots = robots.get("bots", {})
 
+    llms_md = (
+        f"{_yn(llms.get('present'))} (`{llms.get('origin')}`, `{llms.get('content_type') or 'none'}`, "
+        f"spec_valid: {_yn(llms.get('spec_valid'))}, {llms.get('bytes')} bytes)"
+        if llms.get("present")
+        else f"{_yn(llms.get('present'))} (`{llms.get('origin')}`, soft404: {_yn(llms.get('html_soft_404'))})"
+    )
     rows = [
         ("Target URL", f"`{meta['final_url']}` (HTTP `{meta['http_status']}`)"),
         ("GCLID HTTP Redirect Survival", _yn(gclid.get("survived_http"), "Preserved", "Stripped")),
         ("robots.txt AI Policies", f"GPTBot: `{bots.get('GPTBot')}` · ClaudeBot: `{bots.get('ClaudeBot')}` · OAI-SearchBot: `{bots.get('OAI-SearchBot')}`"),
         ("Cloudflare `Content-Signal`", f"{_yn(robots.get('content_signal_present'))} (split `UA:*` groups: `{robots.get('wildcard_group_count', 0)}`)"),
         ("IETF `Content-Usage`", f"robots.txt: {_yn(robots.get('content_usage_present'))} · header: `{ai.get('http_content_usage_header') or 'none'}`"),
-        ("`/llms.txt`", f"{_yn(llms.get('present'))} (`{llms.get('origin')}`, {llms.get('bytes')} bytes)"),
-        ("Raw HTML `<h1>`", _yn(raw_html.get("h1_present"))),
+        ("`/llms.txt`", llms_md),
+        ("Raw HTML `<h1>`", _yn(raw_html.get("h1_present")) if raw_html.get("available", True) else "n/a"),
         ("Raw HTML Schema.org JSON-LD", f"{_yn(raw_html.get('schema_jsonld_present'))} ({', '.join(raw_html.get('schema_jsonld_types', [])[:5]) or 'none'})"),
     ]
 
@@ -166,13 +205,20 @@ def format_markdown(report: dict[str, Any]) -> str:
         cmp_info = browser["cmp"]
         sgtm = browser["sgtm"]
         mob = browser["mobile_390px"]
+        cmp_vendors = ", ".join(f"`{v}`" for v in cmp_info.get("vendors", [])) or "none"
+        mob_md = (
+            f"n/a ({mob['error']})"
+            if mob.get("error")
+            else f"{_yn(mob.get('combined_mobile_flag'))} (raw coverage `{mob.get('banner_coverage_pct')}%`, backdrop: {_yn(mob.get('fullscreen_backdrop'))})"
+        )
         rows = [
             ("Target URL", f"`{meta['final_url']}` (HTTP `{meta['http_status']}`)"),
             ("Exclusive Cold-Load Tier", f"`{cold['cold_tier_exclusive']}`"),
+            ("Consent Mode v2", f"`{_format_consent_mode(cold.get('consent_mode_v2'))}`"),
             ("Pre-Consent Tracking Cookies", ", ".join(f"`{c}`" for c in cold["tracking_cookies"]) or "none"),
-            ("CMP & Layer-1 Reject", f"CMP: {_yn(cmp_info['detected'])} · Reject missing: {_yn(cmp_info['first_layer_reject_missing'])}"),
+            ("CMP & Layer-1 Reject", f"CMP: {_yn(cmp_info['detected'])} ({cmp_vendors}) · Reject missing: {_yn(cmp_info['first_layer_reject_missing'])}"),
             ("Server-Side Tracking (sGTM)", f"`{sgtm['classification']}`"),
-            ("Mobile `390 px` Banner Flag", f"{_yn(mob['combined_mobile_flag'])} (raw coverage `{mob['banner_coverage_pct']}%`, backdrop: {_yn(mob['fullscreen_backdrop'])})"),
+            ("Mobile `390 px` Banner Flag", mob_md),
             ("Raw vs. DOM JS Content Gap", f"`{summary.get('js_main_content_gap_pct')}%`"),
             *rows[1:],
         ]

@@ -14,7 +14,7 @@ Built as the open-source single-URL companion to Technical Report **FW-TR-2026-0
 
 ```text
 ==============================================================================
-consent-ai-audit v0.2.0  |  https://example.com/
+consent-ai-audit v0.3.0  |  https://example.com/
 Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 ==============================================================================
 
@@ -25,7 +25,7 @@ Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
   Tier 1 Beacons           : 0 (none)
   Tier 2 Denied Pings      : 1
   Tier 3 Tag Loaders       : Google Tag Manager / gtag
-  Consent Mode v2          : gcs=G100 | gcd=13p3p3p2p5 (default_denied)
+  Consent Mode v2          : gcs=G100 | gcd=13p3p3p2p5 (default_denied) [advanced + DOM]
   CMP Detected             : YES (usercentrics)
   Layer-1 Reject Missing   : NO
   Server-Side Tagging      : same_origin_proxy_or_gtg
@@ -46,7 +46,7 @@ Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
   Core AI Bots             : GPTBot=allowed | ClaudeBot=allowed | OAI-SearchBot=allowed
   Cloudflare Content-Signal: NO (duplicate UA:* groups: NO, count=1)
   IETF Content-Usage       : robots.txt=YES | HTTP header=search=y, train-ai=y
-  /llms.txt                : NO (origin=none, bytes=0, soft404=NO)
+  /llms.txt                : YES (origin=custom_or_other, ct=text/markdown, bytes=1420, spec_valid=YES, links=6, soft404=NO)
   Raw HTML <h1>            : YES (Example Headline)
   Raw HTML Schema JSON-LD  : YES (Organization, WebPage, WebSite)
 
@@ -62,19 +62,19 @@ Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 ## What It Checks
 
 1. **Cold-Load Consent (3-Tier Mutually Exclusive Taxonomy):**
-   - **Tier 1 (`tier1_tracking`):** Tracking cookies (`_ga`, `_gcl_au`, `_fbp`, `_clck`, `_uetvid`, `_ttp`, etc.) or unguarded marketing/session beacons firing before any consent choice.
+   - **Tier 1 (`tier1_tracking`):** Tracking cookies (`_ga`, `_gcl_au`, `_fbp`, `_clck`, `_uetvid`, `_ttp`, `__oppref`, `__obref`, etc.) or unguarded marketing/session beacons firing before any consent choice.
    - **Tier 2 (`tier2_denied_ping_only`):** Cookieless Consent Mode denied pings (`gcs=G100`, `gcd` default-denied, Microsoft UET `asc=D`) without Tier 1 hits.
-   - **Tier 3 (`tier3_loader_only`):** Passive third-party `.js` tag loaders without a beacon or cookie.
-   - Decodes **Google Consent Mode v2 (`gcs` & `gcd`)** parameters observed during Cold Load.
-2. **CMP Detection & Layer-1 Reject Button:** Detects major CMPs (including Shadow DOM roots such as Usercentrics) and checks whether an explicit layer-1 reject/essential-only button is visible. Optional `--interactive` flag clicks the reject button and monitors for post-reject Tier 1 signals.
+   - **Tier 3 (`tier3_loader_only`):** Passive third-party `.js` tag loaders (including GTM/gtag, Meta, Clarity, UET, TikTok, LinkedIn, HubSpot, Klaviyo, Pinterest, Hotjar, and OpenAI Ads Pixel) without a beacon or cookie.
+   - Detects both **Advanced Consent Mode v2** (`gcs` / `gcd` parameters on cold-load pings) and **Basic Consent Mode v2** (DOM `window.google_tag_data.ics.entries` and `dataLayer` consent calls without cold-load pings), plus `__tcfapi` and `__gpp` runtime APIs.
+2. **CMP Detection & Layer-1 Reject Button:** Detects 19 CMPs across network requests, raw HTML, open Shadow DOM roots, and JS globals (including first-party CNAME setups such as `window.cmpmngr`, `UC_UI`, `OneTrust`, `Cookiebot`, `BorlabsCookie`, and `c15t`) and checks whether an explicit layer-1 reject/essential-only button is visible. Optional `--interactive` clicks the reject button or link and monitors for post-reject Tier 1 signals.
 3. **Server-Side Tracking (sGTM) & WebKit IP-Prefix Proxy:** Detects first-party same-origin or subdomain tagging endpoints and compares DNS IPv4 `/16` and IPv6 `/64` prefixes between landing host and tracking subdomain.
 4. **`?gclid=` Survival:** Walks HTTP redirects with a synthetic `?gclid=` probe and checks whether client-side JavaScript strips the parameter on load.
 5. **Mobile Viewport Geometry (`390×844`):** Measures raw banner viewport coverage %, interaction-blocking fullscreen backdrops, and above-the-fold `<h1>` occlusion.
 6. **AI Crawlers, `robots.txt`, `/llms.txt` & Raw-HTML Parity:**
-   - RFC 9309 `robots.txt` check for `GPTBot`, `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `Google-Extended`, `Applebot-Extended`, `CCBot`, and `Bytespider`.
+   - RFC 9309 `robots.txt` check for 14 AI crawlers and agents (`GPTBot`, `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `Google-Extended`, `Applebot-Extended`, `CCBot`, `Bytespider`, `ChatGPT-User`, `Claude-SearchBot`, `Claude-User`, `Perplexity-User`, `Meta-ExternalAgent`, `Amazonbot`).
    - Detects **Cloudflare `Content-Signal`** and flags duplicate `User-agent: *` group splits (which break non-RFC-9309 first-group-wins parsers such as Python 3.12's `urllib.robotparser`).
    - Detects **IETF `aipref` `Content-Usage`** in `robots.txt` and HTTP headers, plus EU TDM signals (`TDM-Reservation`, `/.well-known/tdmrep.json`).
-   - Checks `/llms.txt` (filtering out HTML soft-404s and identifying Shopify Agent Instructions default templates).
+   - Checks `/llms.txt` `Content-Type` (`text/markdown` vs. `text/plain`), filters HTML soft-404s and non-text JSON/XML responses, validates minimal `llmstxt.org` structure (`# H1` + Markdown links), and identifies Shopify Agent Instructions / SEO plugin outputs.
    - Compares raw server HTML (`<h1>`, Schema.org JSON-LD, visible word count) against the rendered DOM.
 
 ---
@@ -113,9 +113,10 @@ consent-ai-audit https://example.com --fail-on tier1,gclid-loss,sgtm-mismatch,du
 # Fast zero-dependency HTTP/DNS/GCLID/robots.txt/llms.txt/raw-HTML audit
 consent-ai-audit https://example.com --no-browser
 
-# Machine-readable JSON or ticket-ready Markdown
+# Machine-readable JSON or ticket-ready Markdown (or both in a single browser run)
 consent-ai-audit https://example.com --json -o audit.json
 consent-ai-audit https://example.com --markdown
+consent-ai-audit https://example.com --json-out audit.json --markdown-out audit.md
 
 # Reuse an existing local Chrome or Edge installation instead of bundled Chromium
 consent-ai-audit https://example.com --browser-channel chrome
@@ -123,9 +124,9 @@ consent-ai-audit https://example.com --browser-channel chrome
 
 ---
 
-## CI/CD Regression Gate (`--fail-on`)
+## GitHub Action (`IVI-I/consent-ai-audit`)
 
-Drop `consent-ai-audit` into a post-deploy GitHub Actions workflow to catch accidental pre-consent tracking leaks, broken `?gclid=` redirects, or CDN-prepended duplicate `User-agent: *` blocks before they silently burn ad spend:
+Drop the bundled composite GitHub Action directly into a post-deploy or scheduled workflow. In a single browser pass, it writes the Markdown summary table to `$GITHUB_STEP_SUMMARY`, saves JSON and Markdown report files, and exposes `gate-passed`, `exit-code`, `json-report`, and `markdown-report` outputs:
 
 ```yaml
 name: Post-Deploy Consent & Tracking Gate
@@ -139,18 +140,31 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-python@v5
+      - name: Run consent & AI crawler gate
+        id: audit
+        uses: IVI-I/consent-ai-audit@v0.3.0
         with:
-          python-version: "3.12"
-      - run: |
-          pip install "git+https://github.com/IVI-I/consent-ai-audit.git#egg=consent-ai-audit[browser]"
-          playwright install chromium
-      - name: Run consent & tracking gate
-        run: |
-          consent-ai-audit https://your-site.example \
-            --fail-on tier1,gclid-loss,sgtm-mismatch,dup-wildcard \
-            --markdown
+          url: https://your-site.example
+          mode: full # or 'http-only' for zero-dependency HTTP/DNS/robots/llms checks
+          interactive: "false"
+          fail-on: tier1,gclid-loss,sgtm-mismatch,dup-wildcard
+          write-summary: "true"
 ```
+
+### Action Inputs & Outputs
+
+- **Inputs:** `url` (required), `mode` (`full` | `http-only`, default `full`), `interactive` (`true` | `false`), `fail-on`, `timeout` (default `20`), `write-summary` (default `true`), `python-version` (default `3.12`), `json-path`, `markdown-path`.
+- **Outputs:** `json-report`, `markdown-report`, `gate-passed` (`true` | `false`), `exit-code` (`0` | `1` | `2`).
+
+---
+
+## Agent Skill (`skills/consent-ai-audit/SKILL.md`)
+
+This repository ships an open-standard Agent Skill at [`skills/consent-ai-audit/SKILL.md`](./skills/consent-ai-audit/SKILL.md) compatible with Claude Code, OpenAI Codex, Antigravity, and other `SKILL.md`-aware coding agents. Copy or symlink `skills/consent-ai-audit/` into your agent's skills directory to let agents run structured single-URL tracking, Consent Mode v2, and AI-crawler audits on demand.
+
+---
+
+## CI/CD Regression Gate (`--fail-on`)
 
 ### Supported `--fail-on` Rules
 

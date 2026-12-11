@@ -30,6 +30,8 @@ TRACKING_COOKIE_PREFIXES: tuple[str, ...] = (
     "_pk_id",
     "fpid",
     "fplc",
+    "__oppref",
+    "__obref",
 )
 
 # Third-party script loaders (Tier 3 when loaded without a beacon or tracking cookie)
@@ -44,6 +46,7 @@ TAG_LOADER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Klaviyo", re.compile(r"static\.klaviyo\.com/onsite/js/", re.I)),
     ("Pinterest Tag", re.compile(r"s\.pinimg\.com/ct/core\.js", re.I)),
     ("Hotjar", re.compile(r"static\.hotjar\.com/c/hotjar-", re.I)),
+    ("OpenAI Ads Pixel", re.compile(r"bzrcdn\.openai\.com/static/oaiq/", re.I)),
 ]
 
 # Direct non-Google tracking/session beacon endpoints (Tier 1 unless explicit denied flag)
@@ -77,7 +80,7 @@ CMP_SIGNATURES: dict[str, list[str]] = {
     "borlabs": ["borlabs-cookie", "borlabscookie"],
     "ccm19": ["ccm19", "cloud.ccm19.de"],
     "pandectes": ["pandectes", "cc-window"],
-    "consentmanager": ["consentmanager.net", "delivery.consentmanager.net", "cmpbox"],
+    "consentmanager": ["consentmanager.net", "delivery.consentmanager.net", "cmpbox", "cmpmngr"],
     "cookiefirst": ["consent.cookiefirst.com", "cookiefirst-root"],
     "shopware_cookie": ["cookie-permission-container", "js-cookie-configuration-button"],
     "shopify_privacy": ["shopify-pc__banner", "customer_privacy_api", "privacy-banner-wrapper"],
@@ -85,6 +88,11 @@ CMP_SIGNATURES: dict[str, list[str]] = {
     "klaro": ["klaro.js", "klaro-cookie-notice", "class=\"klaro\""],
     "real_cookie_banner": ["real-cookie-banner", "rcb-banner"],
     "complianz": ["complianz-gdpr", "cmplz-cookiebanner"],
+    "c15t": ["c15t-", "--c15t-", "/api/c15t"],
+    "sourcepoint": ["cdn.privacy-mgmt.com", "sp_message_container"],
+    "iubenda": ["cdn.iubenda.com/cs/", "iubenda-cs-banner"],
+    "axeptio": ["static.axept.io", "axeptio_overlay"],
+    "quantcast": ["quantcast.mgr.consensu.org", "cmp.inmobi.com", "qc-cmp2-container"],
 }
 
 # Explicit first-layer reject / essential-only labels (DE + EN; excludes vague "Save")
@@ -112,6 +120,12 @@ AI_CRAWLER_TOKENS: tuple[str, ...] = (
     "Applebot-Extended",
     "CCBot",
     "Bytespider",
+    "ChatGPT-User",
+    "Claude-SearchBot",
+    "Claude-User",
+    "Perplexity-User",
+    "Meta-ExternalAgent",
+    "Amazonbot",
 )
 
 # Google Consent Mode v2 gcd letter map (Markus Baersch 2024 specification)

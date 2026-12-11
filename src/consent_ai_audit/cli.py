@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,16 +45,21 @@ def audit_url(
 
     raw_res = fetch_url(target, timeout=timeout, follow_redirects=True)
     final_url = raw_res["final_url"] or target
-    raw_html = inspect_raw_html(raw_res["body"]) if raw_res["body"] else {
-        "h1_present": False,
-        "h1_count": 0,
-        "h1_first": None,
-        "schema_jsonld_present": False,
-        "schema_jsonld_types": [],
-        "word_count": 0,
-        "tdm_reservation_meta": None,
-        "cmp_html_hints": [],
-    }
+    raw_ok = bool(raw_res["ok"] and raw_res["status"] and 200 <= raw_res["status"] < 300 and raw_res["body"])
+    if raw_ok:
+        raw_html = {"available": True, **inspect_raw_html(raw_res["body"])}
+    else:
+        raw_html = {
+            "available": False,
+            "h1_present": False,
+            "h1_count": 0,
+            "h1_first": None,
+            "schema_jsonld_present": False,
+            "schema_jsonld_types": [],
+            "word_count": 0,
+            "tdm_reservation_meta": None,
+            "cmp_html_hints": [],
+        }
 
     gclid_http = check_gclid_redirect_chain(target, timeout=timeout)
     ai_and_robots = check_robots_and_ai_files(final_url, raw_res["headers"], timeout=timeout)
@@ -64,6 +70,7 @@ def audit_url(
             timeout_sec=timeout,
             interactive=interactive,
             browser_channel=browser_channel,
+            raw_html_cmp_hints=raw_html.get("cmp_html_hints"),
         )
     else:
         browser = {"available": False, "error": "disabled via --no-browser"}
@@ -121,9 +128,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional Playwright browser channel (e.g. 'chrome' or 'msedge' to reuse a local browser install)",
     )
     parser.add_argument("--timeout", type=float, default=20.0, help="Per-check timeout in seconds (default: 20)")
-    parser.add_argument("-o", "--output", help="Write report output to file instead of stdout")
+    parser.add_argument("-o", "--output", help="Write primary report output to file instead of stdout")
+    parser.add_argument("--json-out", help="Additionally write structured JSON report to file")
+    parser.add_argument("--markdown-out", help="Additionally write Markdown summary table to file")
+    parser.add_argument(
+        "--github-summary",
+        action="store_true",
+        help="Append Markdown summary table to $GITHUB_STEP_SUMMARY when running in GitHub Actions",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
+
+
+def _write_text_file(path_str: str, content: str, append: bool = False) -> None:
+    path = Path(path_str)
+    if path.parent and str(path.parent) not in ("", "."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "a" if append else "w"
+    with path.open(mode, encoding="utf-8", newline="\n") as fh:
+        fh.write(content)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,17 +169,31 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
 
+    json_text = format_json(report) if (args.json or args.json_out) else None
+    md_text = format_markdown(report) if (args.markdown or args.markdown_out or args.github_summary) else None
+
     if args.json:
-        rendered = format_json(report)
+        rendered = json_text or format_json(report)
     elif args.markdown:
-        rendered = format_markdown(report)
+        rendered = md_text or format_markdown(report)
     else:
         rendered = format_terminal(report)
 
     if args.output:
-        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+        _write_text_file(args.output, rendered + "\n")
     else:
         print(rendered)
+
+    if args.json_out and json_text is not None:
+        _write_text_file(args.json_out, json_text + "\n")
+
+    if args.markdown_out and md_text is not None:
+        _write_text_file(args.markdown_out, md_text + "\n")
+
+    if args.github_summary and md_text is not None:
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            _write_text_file(summary_path, md_text + "\n\n", append=True)
 
     gate = report["summary"].get("gate", {})
     if gate.get("failed"):

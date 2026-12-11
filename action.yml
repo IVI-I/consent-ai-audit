@@ -1,0 +1,135 @@
+name: "Consent & AI Crawler Audit"
+author: "Matthias Huber (flipworks)"
+description: "CI regression gate for pre-consent tracking, Google Consent Mode v2, sGTM IP-prefix exposure, GCLID survival, mobile banner UX, and AI crawler directives."
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  url:
+    description: "Target URL to audit (e.g. https://example.com)"
+    required: true
+  mode:
+    description: "Audit mode: 'full' (headless Chromium + HTTP/DNS/AI checks) or 'http-only' (fast stdlib-only checks)"
+    required: false
+    default: "full"
+  interactive:
+    description: "Click a detected layer-1 reject button and check for post-reject Tier 1 signals ('true' or 'false')"
+    required: false
+    default: "false"
+  fail-on:
+    description: "Comma-separated CI gate rules (e.g. 'tier1,gclid-loss,sgtm-mismatch,dup-wildcard' or 'all')"
+    required: false
+    default: ""
+  timeout:
+    description: "Per-check timeout in seconds"
+    required: false
+    default: "20"
+  write-summary:
+    description: "Append Markdown audit summary table to $GITHUB_STEP_SUMMARY ('true' or 'false')"
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version to use for running consent-ai-audit"
+    required: false
+    default: "3.12"
+  json-path:
+    description: "Optional path to save the JSON report (defaults to a file in $RUNNER_TEMP)"
+    required: false
+    default: ""
+  markdown-path:
+    description: "Optional path to save the Markdown report (defaults to a file in $RUNNER_TEMP)"
+    required: false
+    default: ""
+
+outputs:
+  json-report:
+    description: "Path to the generated JSON audit report"
+    value: ${{ steps.audit.outputs.json-report }}
+  markdown-report:
+    description: "Path to the generated Markdown audit summary"
+    value: ${{ steps.audit.outputs.markdown-report }}
+  gate-passed:
+    description: "'true' if the audit and all requested fail-on gates passed, otherwise 'false'"
+    value: ${{ steps.audit.outputs.gate-passed }}
+  exit-code:
+    description: "CLI exit code (0=passed, 1=gate failed, 2=invalid configuration)"
+    value: ${{ steps.audit.outputs.exit-code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install consent-ai-audit
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        if [[ "$INPUT_MODE" == "http-only" ]]; then
+          python -m pip install --quiet "$ACTION_PATH"
+        elif [[ "$INPUT_MODE" == "full" ]]; then
+          python -m pip install --quiet "${ACTION_PATH}[browser]"
+          python -m playwright install chromium
+        else
+          echo "::error::Invalid mode '$INPUT_MODE'. Expected 'full' or 'http-only'."
+          exit 2
+        fi
+
+    - name: Run consent-ai-audit
+      id: audit
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_INTERACTIVE: ${{ inputs.interactive }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
+        INPUT_JSON_PATH: ${{ inputs.json-path }}
+        INPUT_MARKDOWN_PATH: ${{ inputs.markdown-path }}
+      run: |
+        set -euo pipefail
+        json_out="${INPUT_JSON_PATH:-${RUNNER_TEMP}/consent-ai-audit-report.json}"
+        md_out="${INPUT_MARKDOWN_PATH:-${RUNNER_TEMP}/consent-ai-audit-report.md}"
+
+        args=("$INPUT_URL" "--json-out" "$json_out" "--markdown-out" "$md_out")
+        if [[ "$INPUT_MODE" == "http-only" ]]; then
+          args+=("--no-browser")
+        fi
+        if [[ "$INPUT_INTERACTIVE" == "true" ]]; then
+          args+=("--interactive")
+        fi
+        if [[ -n "$INPUT_FAIL_ON" ]]; then
+          args+=("--fail-on" "$INPUT_FAIL_ON")
+        fi
+        if [[ -n "$INPUT_TIMEOUT" ]]; then
+          args+=("--timeout" "$INPUT_TIMEOUT")
+        fi
+        if [[ "$INPUT_WRITE_SUMMARY" == "true" ]]; then
+          args+=("--github-summary")
+        fi
+
+        set +e
+        consent-ai-audit "${args[@]}"
+        rc=$?
+        set -e
+
+        {
+          echo "json-report=${json_out}"
+          echo "markdown-report=${md_out}"
+          echo "exit-code=${rc}"
+          if [[ "$rc" -eq 0 ]]; then
+            echo "gate-passed=true"
+          else
+            echo "gate-passed=false"
+          fi
+        } >> "$GITHUB_OUTPUT"
+
+        exit "$rc"

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import socketserver
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from consent_ai_audit.browser_audit import _analyze_requests_and_cookies
+from consent_ai_audit.browser_audit import _analyze_requests_and_cookies, summarize_dom_consent_mode
 from consent_ai_audit.cli import audit_url, main as cli_main
 from consent_ai_audit.http_checks import (
     check_gclid_redirect_chain,
     compare_webkit_ip_prefixes,
+    inspect_llms_txt,
     inspect_raw_html,
     parse_robots_txt,
 )
@@ -41,6 +45,8 @@ class SignatureTests(unittest.TestCase):
         self.assertTrue(is_tracking_cookie("_fbp"))
         self.assertTrue(is_tracking_cookie("_clck"))
         self.assertTrue(is_tracking_cookie("_pk_id.1.abcd"))
+        self.assertTrue(is_tracking_cookie("__oppref"))
+        self.assertTrue(is_tracking_cookie("__obref"))
         self.assertFalse(is_tracking_cookie("PHPSESSID"))
         self.assertFalse(is_tracking_cookie("cookie_consent_status"))
 
@@ -118,6 +124,35 @@ Allow: /
         self.assertEqual(parsed["bots"]["GPTBot"], "disallowed")
         self.assertEqual(parsed["bots"]["OAI-SearchBot"], "allowed")
         self.assertEqual(parsed["bots"]["ClaudeBot"], "allowed")
+        self.assertEqual(parsed["bots"]["ChatGPT-User"], "allowed")
+        self.assertEqual(parsed["bots"]["Claude-SearchBot"], "allowed")
+        self.assertEqual(parsed["bots"]["Meta-ExternalAgent"], "allowed")
+        self.assertEqual(parsed["bots"]["Amazonbot"], "allowed")
+
+    def test_llms_txt_inspection(self) -> None:
+        valid_md = "# Example Docs\n> Concise documentation index.\n\n- [Guide](https://example.com/guide)\n- [API](/api)\n"
+        res_md = inspect_llms_txt(valid_md, content_type="text/markdown; charset=utf-8", status=200, ok=True)
+        self.assertTrue(res_md["present"])
+        self.assertEqual(res_md["content_type"], "text/markdown")
+        self.assertTrue(res_md["is_markdown_content_type"])
+        self.assertTrue(res_md["has_h1"])
+        self.assertTrue(res_md["has_blockquote"])
+        self.assertEqual(res_md["markdown_link_count"], 2)
+        self.assertTrue(res_md["spec_valid"])
+
+        res_html = inspect_llms_txt("<!doctype html><html><body>Not found</body></html>", content_type="text/html", status=200, ok=True)
+        self.assertFalse(res_html["present"])
+        self.assertTrue(res_html["html_soft_404"])
+        self.assertFalse(res_html["non_text_response"])
+
+        res_json = inspect_llms_txt('{"error": "not found", "status": 404}', content_type="application/json", status=200, ok=True)
+        self.assertFalse(res_json["present"])
+        self.assertFalse(res_json["html_soft_404"])
+        self.assertTrue(res_json["non_text_response"])
+
+        res_json_plain = inspect_llms_txt('{"error": "missing llms.txt route"}', content_type="text/plain", status=200, ok=True)
+        self.assertFalse(res_json_plain["present"])
+        self.assertTrue(res_json_plain["non_text_response"])
 
     def test_robots_ietf_content_usage(self) -> None:
         raw = """
@@ -191,6 +226,147 @@ class NetworkAndDnsTests(unittest.TestCase):
         self.assertEqual(res["sgtm_hosts"], ["sgtm.example.de"])
         self.assertEqual(res["cmp_from_requests"], ["usercentrics"])
 
+    def test_openai_loader_and_cmp_signatures(self) -> None:
+        reqs = [
+            "https://bzrcdn.openai.com/static/oaiq/v1/oaiq.min.js",
+            "https://cdn.privacy-mgmt.com/unified/wrapperMessagingWithoutDetection.js",
+        ]
+        res = _analyze_requests_and_cookies(reqs, [], "www.example.de")
+        self.assertEqual(res["cold_tier_exclusive"], "tier3_loader_only")
+        self.assertIn("OpenAI Ads Pixel", res["tier3_loaders"])
+        self.assertIn("sourcepoint", res["cmp_from_requests"])
+
+        html_res = inspect_raw_html(
+            '<html><head><style id="c15t-theme">:root{--c15t-bg:#fff;}</style></head>'
+            '<body><div class="c15t-banner-abc12"></div><script>window.cmpmngr={};</script></body></html>'
+        )
+        self.assertIn("c15t", html_res["cmp_html_hints"])
+        self.assertIn("consentmanager", html_res["cmp_html_hints"])
+
+    def test_dom_consent_mode_basic_and_advanced(self) -> None:
+        basic_rt = {
+            "icsEntries": {
+                "ad_storage": {"default": "denied", "update": None},
+                "analytics_storage": {"default": "denied", "update": None},
+                "ad_user_data": {"default": "denied", "update": None},
+                "ad_personalization": {"default": "denied", "update": None},
+            },
+            "dataLayerConsent": [],
+            "tcfApiPresent": True,
+            "gppApiPresent": False,
+        }
+        basic = summarize_dom_consent_mode(basic_rt, network_consent_mode=None, has_denied_pings=False)
+        self.assertTrue(basic["detected"])
+        self.assertEqual(basic["detected_via"], "dom_only")
+        self.assertEqual(basic["implementation_mode"], "basic")
+        self.assertEqual(basic["dom_summary"], "default_denied")
+        self.assertEqual(basic["dom_sources"], ["google_tag_data.ics"])
+        self.assertTrue(basic["tcf_api_present"])
+
+        dl_rt = {
+            "icsEntries": {},
+            "dataLayerConsent": [
+                {"command": "default", "signals": {"ad_storage": "denied", "analytics_storage": "denied"}},
+            ],
+            "tcfApiPresent": False,
+            "gppApiPresent": True,
+        }
+        dl_basic = summarize_dom_consent_mode(dl_rt, network_consent_mode=None, has_denied_pings=False)
+        self.assertTrue(dl_basic["detected"])
+        self.assertEqual(dl_basic["implementation_mode"], "basic")
+        self.assertEqual(dl_basic["dom_sources"], ["dataLayer"])
+        self.assertTrue(dl_basic["gpp_api_present"])
+
+        net_cm = {"gcs": decode_gcs("G100"), "gcd": decode_gcd("13p3p3p2p5")}
+        adv = summarize_dom_consent_mode(basic_rt, network_consent_mode=net_cm, has_denied_pings=True)
+        self.assertEqual(adv["detected_via"], "network_and_dom")
+        self.assertEqual(adv["implementation_mode"], "advanced")
+
+        sample_report = {
+            "meta": {
+                "tool": "consent-ai-audit",
+                "tool_version": "0.3.0",
+                "methodology_ref": "FW-TR-2026-01",
+                "timestamp_utc": "2026-12-11T00:00:00Z",
+                "target_url": "https://example.de/",
+                "final_url": "https://example.de/",
+                "http_status": 200,
+                "mode": "full-browser",
+            },
+            "raw_html": {
+                "available": True,
+                "h1_present": True,
+                "h1_count": 1,
+                "h1_first": "Example",
+                "schema_jsonld_present": True,
+                "schema_jsonld_types": ["Organization"],
+                "word_count": 100,
+                "tdm_reservation_meta": None,
+                "cmp_html_hints": [],
+            },
+            "gclid_http": {"status": "ok", "survived_http": True, "stripped_by": None},
+            "ai_and_robots": {
+                "robots_txt": {"readable": True, "status": 200, "bots": {"GPTBot": "allowed", "ClaudeBot": "allowed", "OAI-SearchBot": "allowed"}},
+                "llms_txt": {"present": False, "status": 404, "content_type": None, "bytes": 0, "origin": "none", "html_soft_404": False, "non_text_response": False, "spec_valid": False, "markdown_link_count": 0},
+                "http_content_usage_header": None,
+                "eu_tdm": {"http_tdm_reservation_header": None, "well_known_tdmrep_json": False},
+            },
+            "browser": {
+                "available": True,
+                "error": None,
+                "landing_url": "https://example.de/",
+                "cold_load": {
+                    "cold_tier_exclusive": "none",
+                    "tier1_cold_load": False,
+                    "tracking_cookies": [],
+                    "tier1_beacons": [],
+                    "tier2_denied_pings": [],
+                    "tier3_loaders": [],
+                    "vendors_detected": [],
+                    "tag_provider_count": 0,
+                    "consent_mode_v2": basic,
+                    "privacy_apis": {"tcfapi": True, "gpp": False},
+                    "sgtm_hosts": [],
+                    "cmp_from_requests": [],
+                },
+                "cmp": {
+                    "detected": True,
+                    "vendors": ["consentmanager"],
+                    "sources": {"requests": [], "js_globals": ["consentmanager"], "raw_html": []},
+                    "layer1_reject_buttons": ["Alle ablehnen"],
+                    "first_layer_reject_missing": False,
+                },
+                "post_reject": None,
+                "sgtm": {"classification": "no_sgtm_detected", "endpoints": []},
+                "gclid_present_after_js": True,
+                "desktop_dom": {"h1_present": True, "h1_text": "Example", "word_count": 100, "jsonld_script_count": 1},
+                "mobile_390px": {
+                    "banner_visible": None,
+                    "banner_coverage_pct": None,
+                    "fullscreen_backdrop": None,
+                    "effective_block_pct": None,
+                    "h1_occluded": None,
+                    "combined_mobile_flag": None,
+                    "error": "Mobile navigation failed: timeout",
+                },
+            },
+            "summary": {
+                "js_main_content_gap_pct": 0.0,
+                "core_5_risk_count": 0,
+                "flags": {},
+                "scores": {"pillar_1_tracking": 65.0, "pillar_2_consent": 100.0, "pillar_3_mobile": None, "pillar_4_ai_raw_html": 100.0},
+                "gate": {"requested": [], "triggered": [], "passed": [], "skipped": [], "failed": False},
+                "disclaimer": "Technical observation only.",
+            },
+        }
+        term_out = format_terminal(sample_report)
+        md_out = format_markdown(sample_report)
+        self.assertIn("basic (default_denied via google_tag_data.ics, no cold-load ping)", term_out)
+        self.assertIn("__tcfapi=YES", term_out)
+        self.assertIn("Mobile Check Skipped", term_out)
+        self.assertIn("`basic (default_denied via google_tag_data.ics, no cold-load ping)`", md_out)
+        self.assertIn("`consentmanager`", md_out)
+
 
 class LocalHttpIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -199,6 +375,12 @@ class LocalHttpIntegrationTests(unittest.TestCase):
                 return
 
             def do_GET(self):
+                if self.path.startswith("/server-error"):
+                    self.send_response(500)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(b"Internal Server Error")
+                    return
                 if self.path.startswith("/strip"):
                     self.send_response(301)
                     self.send_header("Location", "/landing")
@@ -283,6 +465,42 @@ class LocalHttpIntegrationTests(unittest.TestCase):
 
         rc_invalid = cli_main([f"http://127.0.0.1:{self.port}/landing", "--no-browser", "--fail-on", "bogus"])
         self.assertEqual(rc_invalid, 2)
+
+    def test_http_error_skips_missing_h1_and_multi_output_cli(self) -> None:
+        err_report = audit_url(
+            f"http://127.0.0.1:{self.port}/server-error",
+            use_browser=False,
+            fail_on=["missing-h1"],
+        )
+        self.assertFalse(err_report["raw_html"]["available"])
+        self.assertIsNone(err_report["summary"]["flags"]["raw_html_h1_missing"])
+        self.assertFalse(err_report["summary"]["gate"]["failed"])
+        self.assertEqual(err_report["summary"]["gate"]["skipped"], ["missing-h1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            json_path = Path(tmp) / "out" / "report.json"
+            md_path = Path(tmp) / "out" / "report.md"
+            summary_path = Path(tmp) / "step_summary.md"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}):
+                rc = cli_main([
+                    f"http://127.0.0.1:{self.port}/landing",
+                    "--no-browser",
+                    "--json-out",
+                    str(json_path),
+                    "--markdown-out",
+                    str(md_path),
+                    "--github-summary",
+                    "--fail-on",
+                    "missing-h1",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(json_path.is_file())
+            self.assertTrue(md_path.is_file())
+            self.assertTrue(summary_path.is_file())
+            parsed = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["meta"]["tool"], "consent-ai-audit")
+            self.assertIn("| Check | Result |", md_path.read_text(encoding="utf-8"))
+            self.assertIn("## Consent & AI Audit:", summary_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -38,3 +38,138 @@ jobs:
           playwright install chromium
       - name: Run end-to-end Chromium audit test
         run: python -m unittest discover -s tests -p "test_browser_e2e.py" -v
+
+  action-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start local fixture HTTP server
+        run: |
+          python3 - <<'PY' > /tmp/fixture.log 2>&1 &
+          import http.server, socketserver
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def log_message(self, fmt, *args):
+                  return
+              def do_GET(self):
+                  if self.path.startswith("/strip"):
+                      self.send_response(301)
+                      self.send_header("Location", "/landing")
+                      self.end_headers()
+                      return
+                  if self.path.startswith("/robots.txt"):
+                      body = (
+                          b"User-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /\n\n"
+                          b"User-agent: *\nDisallow: /admin/\n"
+                      )
+                      self.send_response(200)
+                      self.send_header("Content-Type", "text/plain")
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
+                  if self.path.startswith("/llms.txt"):
+                      body = b"# Fixture\n> Docs summary\n- [Guide](https://example.com/guide)\n"
+                      self.send_response(200)
+                      self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
+                  if self.path.startswith("/.well-known/tdmrep.json"):
+                      self.send_response(404)
+                      self.end_headers()
+                      return
+                  html = (
+                      b"<!doctype html><html><head>"
+                      b"<script>window.google_tag_data={ics:{entries:{ad_storage:{default:false},analytics_storage:{default:false}}}};</script>"
+                      b"</head><body><h1>Fixture Landing</h1><p>Server text content for action smoke test.</p></body></html>"
+                  )
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.end_headers()
+                  self.wfile.write(html)
+
+          socketserver.TCPServer.allow_reuse_address = True
+          with socketserver.TCPServer(("127.0.0.1", 18765), Handler) as srv:
+              srv.serve_forever()
+          PY
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:18765/landing > /dev/null; then
+              exit 0
+            fi
+            sleep 0.25
+          done
+          cat /tmp/fixture.log
+          exit 1
+
+      - name: Run action (http-only pass)
+        id: pass_http
+        uses: ./
+        with:
+          url: http://127.0.0.1:18765/landing
+          mode: http-only
+          fail-on: missing-h1
+          write-summary: "true"
+
+      - name: Verify http-only pass outputs
+        shell: bash
+        env:
+          GATE_PASSED: ${{ steps.pass_http.outputs.gate-passed }}
+          EXIT_CODE: ${{ steps.pass_http.outputs.exit-code }}
+          JSON_REPORT: ${{ steps.pass_http.outputs.json-report }}
+          MD_REPORT: ${{ steps.pass_http.outputs.markdown-report }}
+        run: |
+          test "$GATE_PASSED" = "true"
+          test "$EXIT_CODE" = "0"
+          test -s "$JSON_REPORT"
+          test -s "$MD_REPORT"
+          python3 -c '
+          import json, os
+          data = json.load(open(os.environ["JSON_REPORT"]))
+          assert data["ai_and_robots"]["llms_txt"]["spec_valid"] is True
+          assert data["ai_and_robots"]["llms_txt"]["is_markdown_content_type"] is True
+          '
+
+      - name: Run action (http-only expected gate failure)
+        id: fail_http
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:18765/strip
+          mode: http-only
+          fail-on: gclid-loss,dup-wildcard
+          write-summary: "false"
+
+      - name: Verify expected gate failure outputs
+        shell: bash
+        env:
+          GATE_PASSED: ${{ steps.fail_http.outputs.gate-passed }}
+          EXIT_CODE: ${{ steps.fail_http.outputs.exit-code }}
+          JSON_REPORT: ${{ steps.fail_http.outputs.json-report }}
+        run: |
+          test "$GATE_PASSED" = "false"
+          test "$EXIT_CODE" = "1"
+          test -s "$JSON_REPORT"
+
+      - name: Run action (full browser mode)
+        id: pass_full
+        uses: ./
+        with:
+          url: http://127.0.0.1:18765/landing
+          mode: full
+          fail-on: tier1,missing-h1
+          write-summary: "true"
+
+      - name: Verify full browser Basic Consent Mode detection
+        shell: bash
+        env:
+          GATE_PASSED: ${{ steps.pass_full.outputs.gate-passed }}
+          JSON_REPORT: ${{ steps.pass_full.outputs.json-report }}
+        run: |
+          test "$GATE_PASSED" = "true"
+          python3 -c '
+          import json, os
+          data = json.load(open(os.environ["JSON_REPORT"]))
+          cm = data["browser"]["cold_load"]["consent_mode_v2"]
+          assert cm["implementation_mode"] == "basic", cm
+          assert cm["dom_summary"] == "default_denied", cm
+          '

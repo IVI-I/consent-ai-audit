@@ -35,6 +35,40 @@ class BrowserE2ETests(unittest.TestCase):
                     self.send_response(404)
                     self.end_headers()
                     return
+                if self.path.startswith("/basic-cm"):
+                    html = b"""<!doctype html>
+<html>
+<head>
+  <title>Basic Consent Mode Fixture</title>
+  <script>
+    window.google_tag_data = {
+      ics: {
+        entries: {
+          ad_storage: { default: false },
+          analytics_storage: { default: false },
+          ad_user_data: { default: false },
+          ad_personalization: { default: false }
+        }
+      }
+    };
+    window.cmpmngr = { host: "cdn.example.test" };
+    window.__tcfapi = function() {};
+  </script>
+</head>
+<body>
+  <h1>Clean Basic Consent Mode Landing</h1>
+  <p>Server rendered body text for Basic Consent Mode verification.</p>
+  <div id="cmpbox" class="cmpbox" style="position:fixed;bottom:0;left:0;right:0;height:140px;background:#fff;z-index:999;">
+    <a href="#reject" class="cmp-reject-link" onclick="document.getElementById('cmpbox').style.display='none';return false;">Alle ablehnen</a>
+    <button>Akzeptieren</button>
+  </div>
+</body>
+</html>"""
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(html)
+                    return
                 html = b"""<!doctype html>
 <html>
 <head>
@@ -91,6 +125,29 @@ class BrowserE2ETests(unittest.TestCase):
 
         rc = cli_main([f"http://127.0.0.1:{self.port}/", "--fail-on", "tier1,no-reject,mobile-block", "--json"])
         self.assertEqual(rc, 1)
+
+    def test_basic_consent_mode_first_party_cmp_and_interactive_link_reject(self) -> None:
+        report = audit_url(
+            f"http://127.0.0.1:{self.port}/basic-cm",
+            use_browser=True,
+            interactive=True,
+            timeout=15.0,
+        )
+        self.assertTrue(report["browser"]["available"])
+        cold = report["browser"]["cold_load"]
+        self.assertEqual(cold["cold_tier_exclusive"], "none")
+        cm = cold["consent_mode_v2"]
+        assert cm is not None
+        self.assertEqual(cm["implementation_mode"], "basic")
+        self.assertEqual(cm["dom_summary"], "default_denied")
+        self.assertTrue(cold["privacy_apis"]["tcfapi"])
+        self.assertIn("consentmanager", report["browser"]["cmp"]["vendors"])
+        self.assertIn("consentmanager", report["browser"]["cmp"]["sources"]["js_globals"])
+        self.assertFalse(report["browser"]["cmp"]["first_layer_reject_missing"])
+        pr = report["browser"]["post_reject"]
+        assert pr is not None
+        self.assertEqual(pr["clicked_button"], "Alle ablehnen")
+        self.assertFalse(pr["post_reject_tier1_fired"])
 
 
 if __name__ == "__main__":

@@ -110,7 +110,11 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
         "mobile_banner_backdrop_or_h1_occluded": (
             browser.get("mobile_390px", {}).get("combined_mobile_flag") if has_browser else None
         ),
-        "raw_html_h1_missing": not bool(raw_html.get("h1_present")),
+        "raw_html_h1_missing": (
+            (not bool(raw_html.get("h1_present")))
+            if raw_html.get("available", True)
+            else None
+        ),
         "robots_content_signal_multi_group_split": bool(robots.get("content_signal_multi_group_split")),
         "robots_duplicate_wildcard_groups": bool(robots.get("rfc9309_duplicate_wildcard_groups")),
         "post_reject_tier1_fired": (
@@ -167,10 +171,11 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
         scores["pillar_2_consent"] = max(0.0, min(100.0, p2))
 
         mob = browser.get("mobile_390px", {})
-        p3 = 100.0 - float(mob.get("effective_block_pct", 0.0))
-        if mob.get("combined_mobile_flag"):
-            p3 -= 15.0
-        scores["pillar_3_mobile"] = max(0.0, min(100.0, round(p3, 1)))
+        if mob.get("effective_block_pct") is not None:
+            p3 = 100.0 - float(mob["effective_block_pct"])
+            if mob.get("combined_mobile_flag"):
+                p3 -= 15.0
+            scores["pillar_3_mobile"] = max(0.0, min(100.0, round(p3, 1)))
 
     core_5 = [
         flags["tier1_cold_load"],

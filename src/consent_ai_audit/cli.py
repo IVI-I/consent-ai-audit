@@ -136,6 +136,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Append Markdown summary table to $GITHUB_STEP_SUMMARY when running in GitHub Actions",
     )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="Disable ANSI color codes in terminal output (also respects NO_COLOR)",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -177,7 +182,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.markdown:
         rendered = md_text or format_markdown(report)
     else:
-        rendered = format_terminal(report)
+        use_color = (
+            (not args.no_color)
+            and (not args.output)
+            and ("NO_COLOR" not in os.environ)
+            and bool(getattr(sys.stdout, "isatty", lambda: False)())
+        )
+        rendered = format_terminal(report, color=use_color)
 
     if args.output:
         _write_text_file(args.output, rendered + "\n")

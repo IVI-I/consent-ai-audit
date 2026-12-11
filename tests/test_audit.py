@@ -360,10 +360,15 @@ class NetworkAndDnsTests(unittest.TestCase):
             },
         }
         term_out = format_terminal(sample_report)
+        term_color = format_terminal(sample_report, color=True)
         md_out = format_markdown(sample_report)
         self.assertIn("basic (default_denied via google_tag_data.ics, no cold-load ping)", term_out)
         self.assertIn("__tcfapi=YES", term_out)
         self.assertIn("Mobile Check Skipped", term_out)
+        self.assertIn("[OK]", term_out)
+        self.assertIn("[INFO: optional, +35 pts with sGTM]", term_out)
+        self.assertNotIn("\x1b[", term_out)
+        self.assertIn("\x1b[32m[OK]\x1b[0m", term_color)
         self.assertIn("`basic (default_denied via google_tag_data.ics, no cold-load ping)`", md_out)
         self.assertIn("`consentmanager`", md_out)
 

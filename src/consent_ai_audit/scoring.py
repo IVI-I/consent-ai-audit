@@ -26,29 +26,90 @@ CORE_FIVE_RULES: tuple[str, ...] = (
     "mobile-block",
 )
 
+BROWSER_ONLY_RULES: frozenset[str] = frozenset({
+    "tier1",
+    "no-reject",
+    "sgtm-mismatch",
+    "mobile-block",
+    "post-reject",
+})
 
-def parse_fail_on_rules(raw: str | None) -> list[str]:
-    """Parse and validate comma-separated --fail-on rule names."""
+HTTP_ONLY_COMPATIBLE_RULES: tuple[str, ...] = (
+    "gclid-loss",
+    "missing-h1",
+    "noindex",
+    "split-wildcard",
+    "dup-wildcard",
+)
+
+ALL_FULL_BROWSER_RULES: tuple[str, ...] = (
+    "tier1",
+    "no-reject",
+    "sgtm-mismatch",
+    "gclid-loss",
+    "mobile-block",
+    "missing-h1",
+    "noindex",
+    "split-wildcard",
+    "dup-wildcard",
+)
+
+
+def parse_fail_on_rules(
+    raw: str | None,
+    *,
+    use_browser: bool = True,
+    interactive: bool = False,
+) -> list[str]:
+    """Parse and validate comma-separated --fail-on rule names for the active mode."""
     if not raw or not raw.strip():
         return []
     tokens = [t.strip().lower() for t in raw.split(",") if t.strip()]
     resolved: list[str] = []
     for tok in tokens:
-        if tok == "all":
-            for core in CORE_FIVE_RULES:
-                if core not in resolved:
-                    resolved.append(core)
+        if tok == "core":
+            if not use_browser:
+                raise ValueError(
+                    "--fail-on 'core' includes browser-only rules (tier1, no-reject, sgtm-mismatch, mobile-block) "
+                    "and cannot be used with --no-browser / mode: http-only. "
+                    "Use 'all' or HTTP-compatible rules (gclid-loss, missing-h1, noindex, split-wildcard, dup-wildcard)."
+                )
+            for rule in CORE_FIVE_RULES:
+                if rule not in resolved:
+                    resolved.append(rule)
+        elif tok == "all":
+            applicable = (
+                (*ALL_FULL_BROWSER_RULES, *(() if not interactive else ("post-reject",)))
+                if use_browser
+                else HTTP_ONLY_COMPATIBLE_RULES
+            )
+            for rule in applicable:
+                if rule not in resolved:
+                    resolved.append(rule)
         elif tok in FAIL_ON_RULES:
+            if not use_browser and tok in BROWSER_ONLY_RULES:
+                raise ValueError(
+                    f"--fail-on rule {tok!r} requires browser mode and cannot be used with --no-browser / mode: http-only."
+                )
+            if tok == "post-reject" and not interactive:
+                raise ValueError(
+                    "--fail-on rule 'post-reject' requires --interactive (or interactive: 'true')."
+                )
             if tok not in resolved:
                 resolved.append(tok)
         else:
-            valid = ", ".join(["all", *FAIL_ON_RULES.keys()])
+            valid = ", ".join(["core", "all", *FAIL_ON_RULES.keys()])
             raise ValueError(f"Unknown --fail-on rule {tok!r}. Valid rules: {valid}")
     return resolved
 
 
-def evaluate_fail_on_gate(flags: dict[str, bool | None], rules: list[str]) -> dict[str, Any]:
-    """Evaluate requested --fail-on rules against computed summary flags."""
+def evaluate_fail_on_gate(
+    flags: dict[str, bool | None],
+    rules: list[str],
+    *,
+    allow_skipped: bool = False,
+) -> dict[str, Any]:
+    """Evaluate requested --fail-on rules against computed summary flags (fail-closed by default)."""
     triggered: list[str] = []
     passed: list[str] = []
     skipped: list[str] = []
@@ -63,12 +124,26 @@ def evaluate_fail_on_gate(flags: dict[str, bool | None], rules: list[str]) -> di
         else:
             skipped.append(rule)
 
+    failed = bool(triggered)
+    inconclusive = bool(rules) and bool(skipped) and not failed and not allow_skipped
+    if not rules:
+        status = "NONE"
+    elif failed:
+        status = "FAILED"
+    elif inconclusive:
+        status = "INCONCLUSIVE"
+    else:
+        status = "PASSED"
+
     return {
         "requested": rules,
         "triggered": triggered,
         "passed": passed,
         "skipped": skipped,
-        "failed": bool(triggered),
+        "allow_skipped": bool(allow_skipped),
+        "failed": failed,
+        "inconclusive": inconclusive,
+        "status": status,
     }
 
 
@@ -81,7 +156,12 @@ def compute_js_content_gap_pct(raw_words: int, dom_words: int | None) -> float |
     return round(((dom_words - raw_words) / dom_words) * 100.0, 1)
 
 
-def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None = None) -> dict[str, Any]:
+def build_audit_summary(
+    report: dict[str, Any],
+    fail_on_rules: list[str] | None = None,
+    *,
+    allow_skipped: bool = False,
+) -> dict[str, Any]:
     """Assemble technical risk flags, optional CI gate evaluation, and four-pillar scores (0-100)."""
     browser = report.get("browser", {})
     has_browser = bool(browser.get("available"))
@@ -96,8 +176,15 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
     gclid_js_ok = browser.get("gclid_present_after_js") if has_browser else None
     gclid_lost = (gclid_http_ok is False) or (gclid_http_ok is True and gclid_js_ok is False)
 
+    raw_html_available = bool(raw_html.get("available", True))
+    robots_evaluable = bool(robots.get("readable")) or robots.get("status") == 404
+
     dom_words = browser.get("desktop_dom", {}).get("word_count") if has_browser else None
-    js_gap_pct = compute_js_content_gap_pct(raw_html.get("word_count", 0), dom_words)
+    js_gap_pct = (
+        compute_js_content_gap_pct(raw_html.get("word_count", 0), dom_words)
+        if raw_html_available
+        else None
+    )
 
     flags: dict[str, bool | None] = {
         "tier1_cold_load": browser.get("cold_load", {}).get("tier1_cold_load") if has_browser else None,
@@ -113,31 +200,43 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
         ),
         "raw_html_h1_missing": (
             (not bool(raw_html.get("h1_present")))
-            if raw_html.get("available", True)
+            if raw_html_available
             else None
         ),
         "noindex_detected": (
             bool(raw_html.get("noindex_detected"))
-            if raw_html.get("available", True)
+            if raw_html_available
             else None
         ),
-        "robots_content_signal_multi_group_split": bool(robots.get("content_signal_multi_group_split")),
-        "robots_duplicate_wildcard_groups": bool(robots.get("rfc9309_duplicate_wildcard_groups")),
+        "robots_content_signal_multi_group_split": (
+            bool(robots.get("content_signal_multi_group_split"))
+            if robots_evaluable
+            else None
+        ),
+        "robots_duplicate_wildcard_groups": (
+            bool(robots.get("rfc9309_duplicate_wildcard_groups"))
+            if robots_evaluable
+            else None
+        ),
         "post_reject_tier1_fired": (
             bool(post_reject.get("post_reject_tier1_fired")) if isinstance(post_reject, dict) else None
         ),
     }
 
-    p4 = 100.0
-    if bots.get("OAI-SearchBot") == "disallowed":
-        p4 -= 35.0
-    if bots.get("ClaudeBot") == "disallowed":
-        p4 -= 20.0
-    if js_gap_pct is not None and js_gap_pct >= 50.0:
-        p4 -= 30.0
-    if not raw_html.get("schema_jsonld_present"):
-        p4 -= 15.0
-    p4 = max(0.0, min(100.0, p4))
+    p4: float | None
+    if raw_html_available:
+        p4_val = 100.0
+        if bots.get("OAI-SearchBot") == "disallowed":
+            p4_val -= 35.0
+        if bots.get("ClaudeBot") == "disallowed":
+            p4_val -= 20.0
+        if js_gap_pct is not None and js_gap_pct >= 50.0:
+            p4_val -= 30.0
+        if not raw_html.get("schema_jsonld_present"):
+            p4_val -= 15.0
+        p4 = max(0.0, min(100.0, p4_val))
+    else:
+        p4 = None
 
     scores: dict[str, float | None] = {
         "pillar_1_tracking": None,
@@ -192,12 +291,19 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
     ]
     core_5_triggered = sum(1 for v in core_5 if v is True)
 
-    gate = evaluate_fail_on_gate(flags, fail_on_rules or [])
+    gate = evaluate_fail_on_gate(flags, fail_on_rules or [], allow_skipped=allow_skipped)
     findings = build_actionable_findings(report, flags)
+
+    bot_challenge_detected = bool(
+        (browser.get("bot_challenge") or {}).get("detected")
+        or (raw_html.get("bot_challenge") or {}).get("detected")
+        or ((browser.get("mobile_390px") or {}).get("bot_challenge") or {}).get("detected")
+    )
 
     return {
         "js_main_content_gap_pct": js_gap_pct,
         "core_5_risk_count": core_5_triggered if has_browser else None,
+        "bot_challenge_detected": bot_challenge_detected,
         "flags": flags,
         "scores": scores,
         "findings": findings,
@@ -212,10 +318,45 @@ def build_audit_summary(report: dict[str, Any], fail_on_rules: list[str] | None 
 def build_actionable_findings(report: dict[str, Any], flags: dict[str, bool | None]) -> list[dict[str, str]]:
     """Produce concise, plain-language technical findings from observed audit signals."""
     findings: list[dict[str, str]] = []
+    meta = report.get("meta", {})
     browser = report.get("browser", {})
     has_browser = bool(browser.get("available"))
     raw_html = report.get("raw_html", {})
     robots = report.get("ai_and_robots", {}).get("robots_txt", {})
+
+    browser_ch = browser.get("bot_challenge") or {}
+    raw_ch = raw_html.get("bot_challenge") or {}
+    mob_ch = (browser.get("mobile_390px") or {}).get("bot_challenge") or {}
+    active_ch = browser_ch if browser_ch.get("detected") else (raw_ch if raw_ch.get("detected") else (mob_ch if mob_ch.get("detected") else None))
+    if active_ch:
+        findings.append({
+            "severity": "RISK",
+            "area": "WAF / Bot Challenge",
+            "message": (
+                f"Target returned a {active_ch.get('vendor') or 'WAF'} bot challenge "
+                f"({active_ch.get('reason') or 'interstitial'}); affected checks are marked inconclusive. "
+                "Use --proxy with an EU egress proxy or run on a trusted self-hosted runner."
+            ),
+        })
+    elif meta.get("requested_mode") == "full-browser" and not has_browser:
+        findings.append({
+            "severity": "RISK",
+            "area": "Browser Audit",
+            "message": (
+                f"Browser audit did not complete ({browser.get('error') or 'unknown error'}); "
+                "browser-based consent and mobile checks are marked inconclusive."
+            ),
+        })
+
+    if not raw_html.get("available", True) and not raw_ch.get("detected"):
+        findings.append({
+            "severity": "RISK",
+            "area": "HTTP",
+            "message": (
+                f"Initial raw HTML fetch did not return a readable 2xx page (HTTP {meta.get('http_status')}); "
+                "raw HTML checks were skipped."
+            ),
+        })
 
     if has_browser:
         cold = browser.get("cold_load", {})

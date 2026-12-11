@@ -15,8 +15,10 @@ from .browser_audit import run_browser_audit
 from .http_checks import (
     check_gclid_redirect_chain,
     check_robots_and_ai_files,
+    detect_bot_challenge,
     fetch_url,
     inspect_raw_html,
+    parse_proxy_for_playwright,
 )
 from .reporters import format_html, format_json, format_markdown, format_terminal
 from .scoring import FAIL_ON_RULES, build_audit_summary, parse_fail_on_rules
@@ -40,18 +42,35 @@ def audit_url(
     browser_channel: str | None = None,
     fail_on: list[str] | None = None,
     screenshots_dir: str | None = None,
+    proxy: str | None = None,
+    allow_skipped: bool = False,
 ) -> dict[str, Any]:
     """Run full single-URL audit and return structured report dictionary."""
     target = normalize_url(url)
+    proxy_clean = proxy.strip() if isinstance(proxy, str) and proxy.strip() else None
+    if proxy_clean:
+        parse_proxy_for_playwright(proxy_clean)
 
-    raw_res = fetch_url(target, timeout=timeout, follow_redirects=True)
+    raw_res = fetch_url(target, timeout=timeout, follow_redirects=True, proxy=proxy_clean)
     final_url = raw_res["final_url"] or target
-    raw_ok = bool(raw_res["ok"] and raw_res["status"] and 200 <= raw_res["status"] < 300 and raw_res["body"])
+    raw_challenge = detect_bot_challenge(raw_res["status"], raw_res["headers"], body=raw_res["body"])
+    raw_ok = bool(
+        raw_res["ok"]
+        and raw_res["status"]
+        and 200 <= raw_res["status"] < 300
+        and raw_res["body"]
+        and not raw_challenge["detected"]
+    )
     if raw_ok:
-        raw_html = {"available": True, **inspect_raw_html(raw_res["body"], headers=raw_res["headers"])}
+        raw_html = {
+            "available": True,
+            "bot_challenge": raw_challenge,
+            **inspect_raw_html(raw_res["body"], headers=raw_res["headers"]),
+        }
     else:
         raw_html = {
             "available": False,
+            "bot_challenge": raw_challenge,
             "title": None,
             "meta_description": None,
             "html_lang": None,
@@ -69,8 +88,8 @@ def audit_url(
             "cmp_html_hints": [],
         }
 
-    gclid_http = check_gclid_redirect_chain(target, timeout=timeout)
-    ai_and_robots = check_robots_and_ai_files(final_url, raw_res["headers"], timeout=timeout)
+    gclid_http = check_gclid_redirect_chain(target, timeout=timeout, proxy=proxy_clean)
+    ai_and_robots = check_robots_and_ai_files(final_url, raw_res["headers"], timeout=timeout, proxy=proxy_clean)
 
     if use_browser:
         browser = run_browser_audit(
@@ -80,9 +99,22 @@ def audit_url(
             browser_channel=browser_channel,
             raw_html_cmp_hints=raw_html.get("cmp_html_hints"),
             screenshots_dir=screenshots_dir,
+            proxy=proxy_clean,
         )
     else:
         browser = {"available": False, "error": "disabled via --no-browser"}
+
+    requested_mode = "full-browser" if use_browser else "http-only"
+    if browser.get("available"):
+        effective_mode = "full-browser"
+    elif use_browser:
+        effective_mode = (
+            "inconclusive (bot-challenge)"
+            if (browser.get("bot_challenge") or {}).get("detected")
+            else "inconclusive (browser-error)"
+        )
+    else:
+        effective_mode = "http-only (bot-challenge)" if raw_challenge["detected"] else "http-only"
 
     report: dict[str, Any] = {
         "meta": {
@@ -93,23 +125,29 @@ def audit_url(
             "target_url": target,
             "final_url": browser.get("landing_url") or final_url,
             "http_status": raw_res["status"],
-            "mode": "full-browser" if browser.get("available") else "http-only",
+            "requested_mode": requested_mode,
+            "mode": effective_mode,
+            "proxy_used": bool(proxy_clean),
         },
         "raw_html": raw_html,
         "gclid_http": gclid_http,
         "ai_and_robots": ai_and_robots,
         "browser": browser,
     }
-    report["summary"] = build_audit_summary(report, fail_on_rules=fail_on)
+    report["summary"] = build_audit_summary(
+        report,
+        fail_on_rules=fail_on,
+        allow_skipped=allow_skipped,
+    )
     return report
 
 
 def build_parser() -> argparse.ArgumentParser:
-    rule_list = ", ".join(["all", *FAIL_ON_RULES.keys()])
+    rule_list = ", ".join(["core", "all", *FAIL_ON_RULES.keys()])
     parser = argparse.ArgumentParser(
         prog="consent-ai-audit",
         description=(
-            "Single-URL web measurement auditor for pre-consent tracking, Google Consent Mode v2, "
+            "Fail-closed single-URL web measurement auditor for pre-consent tracking, Google Consent Mode v2, "
             "sGTM IP-prefix exposure, GCLID redirect survival, mobile banner UX, and AI crawler directives."
         ),
     )
@@ -129,7 +167,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fail-on",
         default=None,
-        help=f"CI regression gate: exit with code 1 if any listed rule triggers ({rule_list})",
+        help=(
+            f"Fail-closed CI regression gate ({rule_list}). "
+            "Exits 1 if any rule triggers, 3 if a rule is skipped/inconclusive (unless --allow-skipped), "
+            "2 on invalid config, 0 when passing or omitted."
+        ),
+    )
+    parser.add_argument(
+        "--allow-skipped",
+        action="store_true",
+        help="Allow skipped/inconclusive --fail-on rules to exit 0 instead of failing closed with exit code 3",
+    )
+    parser.add_argument(
+        "--proxy",
+        default=None,
+        help="Optional HTTP/HTTPS proxy URL for both Playwright and urllib (e.g. http://user:pass@eu-proxy.example:8080)",
     )
     parser.add_argument(
         "--browser-channel",
@@ -173,7 +225,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        fail_on_rules = parse_fail_on_rules(args.fail_on)
+        if args.no_browser and args.interactive:
+            raise ValueError("--interactive requires browser mode and cannot be used with --no-browser.")
+        fail_on_rules = parse_fail_on_rules(
+            args.fail_on,
+            use_browser=not args.no_browser,
+            interactive=args.interactive,
+        )
+        if args.proxy:
+            parse_proxy_for_playwright(args.proxy)
         report = audit_url(
             args.url,
             use_browser=not args.no_browser,
@@ -182,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
             browser_channel=args.browser_channel,
             fail_on=fail_on_rules,
             screenshots_dir=args.screenshots,
+            proxy=args.proxy,
+            allow_skipped=args.allow_skipped,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -231,6 +293,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    if gate.get("inconclusive"):
+        print(
+            f"CI gate inconclusive (--fail-on): skipped {', '.join(gate['skipped'])} "
+            "(re-run with --allow-skipped to permit skipped rules)",
+            file=sys.stderr,
+        )
+        return 3
 
     return 0
 

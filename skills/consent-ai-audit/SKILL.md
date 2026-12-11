@@ -13,11 +13,11 @@ Choose the install footprint matching the check you need:
 
 ```bash
 # Full headless Chromium + HTTP/DNS/robots.txt/llms.txt audit
-pip install "git+https://github.com/IVI-I/consent-ai-audit.git#egg=consent-ai-audit[browser]"
+pip install "consent-ai-audit[browser]"
 playwright install chromium
 
 # Fast zero-dependency HTTP/DNS/GCLID/robots.txt/llms.txt/raw-HTML audit only
-pip install "git+https://github.com/IVI-I/consent-ai-audit.git"
+pip install consent-ai-audit
 ```
 
 ## Workflow

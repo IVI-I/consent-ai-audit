@@ -1,8 +1,8 @@
 name: Publish to PyPI
 
-# Trigger manually once PyPI Trusted Publishing is configured on pypi.org
-# (afterward you may also add `release: types: [published]`).
 on:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build-and-publish:
+    if: github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && !github.event.release.draft)
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

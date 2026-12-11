@@ -1,6 +1,7 @@
 # consent-ai-audit
 
 [![CI](https://github.com/IVI-I/consent-ai-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/IVI-I/consent-ai-audit/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/consent-ai-audit.svg)](https://pypi.org/project/consent-ai-audit/)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Consent%20%26%20AI%20Crawler%20Audit-blue?logo=github)](https://github.com/marketplace/actions/consent-ai-crawler-audit)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Methodology DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24899638.svg)](https://doi.org/10.5281/zenodo.24899638)
@@ -91,7 +92,7 @@ Mode: full-browser  |  Final URL: https://example.com/  |  HTTP 200
 ### Full browser audit (recommended, Python 3.10+)
 
 ```bash
-pip install "git+https://github.com/IVI-I/consent-ai-audit.git#egg=consent-ai-audit[browser]"
+pip install "consent-ai-audit[browser]"
 playwright install chromium
 ```
 
@@ -100,7 +101,7 @@ playwright install chromium
 The `--no-browser` mode runs on the Python 3 standard library alone with zero third-party packages:
 
 ```bash
-pip install "git+https://github.com/IVI-I/consent-ai-audit.git"
+pip install consent-ai-audit
 ```
 
 ---
